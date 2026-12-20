@@ -1,0 +1,117 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let store = AppStore()
+    private var menuBarController: MenuBarController?
+    private var floatingHUDController: FloatingHUDController?
+    var openMainWindowHandler: (() -> Void)?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+
+        store.onOpenMainWindow = { [weak self] in
+            self?.bringMainWindowToFront()
+        }
+
+        menuBarController = MenuBarController(store: store)
+        floatingHUDController = FloatingHUDController(store: store)
+
+        store.start()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Keep menu bar speed monitor and floating HUD running even when main window is closed
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            bringMainWindowToFront()
+        }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store.stopAllTasks()
+    }
+
+    func bringMainWindowToFront() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let mainWin = NSApp.windows.first(where: { $0.identifier?.rawValue == "main-window" || ($0.canBecomeMain && !($0 is NSPanel)) }) {
+            mainWin.makeKeyAndOrderFront(nil)
+        } else {
+            openMainWindowHandler?()
+        }
+    }
+}
+
+@main
+struct VergeGlassApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Scene {
+        Window("VergeGlass", id: "main") {
+            MainWindowView(store: appDelegate.store)
+                .onAppear {
+                    appDelegate.openMainWindowHandler = {
+                        openWindow(id: "main")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                }
+        }
+        .windowStyle(.automatic)
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1120, height: 740)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+            CommandMenu("代理控制") {
+                Button(appDelegate.store.isProxyConnected ? "断开代理接管" : "开启代理接管") {
+                    Task { await appDelegate.store.setMasterProxyEnabled(!appDelegate.store.isProxyConnected) }
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+
+                Button(appDelegate.store.isTunEnabled ? "关闭 TUN 模式" : "开启 TUN 模式") {
+                    Task { await appDelegate.store.setTunEnabled(!appDelegate.store.isTunEnabled) }
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+
+                Button(appDelegate.store.isSystemProxyEnabled ? "关闭系统代理" : "开启系统代理") {
+                    Task { await appDelegate.store.setSystemProxyEnabled(!appDelegate.store.isSystemProxyEnabled) }
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("规则模式") {
+                    Task { await appDelegate.store.setMode(.rule) }
+                }
+                .keyboardShortcut("1", modifiers: [.command, .shift])
+
+                Button("全局模式") {
+                    Task { await appDelegate.store.setMode(.global) }
+                }
+                .keyboardShortcut("2", modifiers: [.command, .shift])
+
+                Button("直连模式") {
+                    Task { await appDelegate.store.setMode(.direct) }
+                }
+                .keyboardShortcut("3", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("切换悬浮网速胶囊") {
+                    appDelegate.store.showFloatingHUD.toggle()
+                }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+
+                Button("刷新核心数据") {
+                    Task { await appDelegate.store.refreshAll() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+            }
+        }
+    }
+}
