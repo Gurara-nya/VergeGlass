@@ -1,0 +1,20 @@
+# SwiftPM and local builds
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+
+# Local settings, subscriptions and credentials
+.env
+.env.*
+*.local
+*.log
+profiles/
+profiles.yaml
+clash-verge.yaml
+*.key
+*.p12
+*.mobileprovision
