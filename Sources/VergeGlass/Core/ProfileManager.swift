@@ -218,7 +218,7 @@ public actor ProfileManager {
             return url.host ?? "新订阅"
         }()
 
-        let interval = fetched.suggestedIntervalMinutes ?? updateIntervalMinutes
+        let interval = max(15, updateIntervalMinutes)
         let now = Date()
         let profile = SubscriptionProfile(
             uid: uid,
@@ -361,6 +361,13 @@ public actor ProfileManager {
             liveConfig: liveConfig,
             socketPath: socketPath
         )
+    }
+
+    func setCurrentUID(_ uid: String) throws {
+        var doc = readRawDocument()
+        guard doc.items.contains(where: { $0.uid == uid }) else { throw ProfileManagerError.profileNotFound(uid) }
+        doc.currentUID = uid
+        try writeRawDocument(doc)
     }
 
     public func persistActivatedProfile(uid: String, mergedYAML: String) throws {
@@ -675,7 +682,8 @@ public actor ProfileManager {
             }
         }
 
-        guard let kind = ProfileKind(rawValue: typeStr.lowercased()), !uid.isEmpty, !file.isEmpty else {
+        guard let kind = ProfileKind(rawValue: typeStr.lowercased()), !uid.isEmpty,
+              !file.isEmpty, file != ".", file != "..", !file.contains("/"), !file.contains("\0") else {
             return nil
         }
 
@@ -710,7 +718,7 @@ public actor ProfileManager {
             for line in existingLines {
                 let indent = line.prefix(while: { $0 == " " }).count
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if indent == 2, let (k, _) = splitKV(trimmed) {
+                if indent == 2, !trimmed.hasPrefix("- "), let (k, _) = splitKV(trimmed) {
                     section = k
                     if k == "selected" {
                         preservedSelectedLines.append(line)

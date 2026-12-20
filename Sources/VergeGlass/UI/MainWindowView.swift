@@ -3,7 +3,7 @@ import SwiftUI
 struct MainWindowView: View {
     @Bindable var store: AppStore
     @ViewState private var refreshSpinCount = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -124,7 +124,7 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private var detailContent: some View {
-        if case .disconnected(let reason) = store.connectionState, store.selectedDestination != .settings {
+        if case .disconnected(let reason) = store.connectionState, store.selectedDestination != .settings, store.selectedDestination != .subscriptions {
             disconnectedOverlay(reason: reason)
         } else {
             switch store.selectedDestination {
@@ -157,7 +157,7 @@ struct MainWindowView: View {
                         .foregroundStyle(.orange)
                         .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
 
-                    Text("等待连接 Clash Verge 内核")
+                    Text(store.standalone ? "内置内核暂不可用" : "等待连接外部内核")
                         .font(.title2.weight(.bold))
 
                     Text(reason)

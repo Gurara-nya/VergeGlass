@@ -91,7 +91,7 @@ struct QuickNodeTray: View {
 private struct NodeTrayHeader: View {
     let store: AppStore
     let nodes: [String]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
         let busy = store.isTestingGroup
@@ -165,7 +165,7 @@ private struct QuickNodeCard: View {
     let highlight: Namespace.ID
 
     @ViewState private var hovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -223,7 +223,7 @@ private struct QuickNodeCard: View {
     }
 }
 
-private struct NodeDelayBadge: View {
+struct NodeDelayBadge: View {
     let delay: Int?
     let testing: Bool
 

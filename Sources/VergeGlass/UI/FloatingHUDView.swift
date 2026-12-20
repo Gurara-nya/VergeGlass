@@ -4,7 +4,7 @@ import SwiftUI
 struct FloatingHUDView: View {
     let store: AppStore
     let presentation: HUDPresentation
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
         let layout = presentation.layout

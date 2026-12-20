@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
 APP_NAME="VergeGlass"
-VERSION="1.2.0"
-BUILD_NUMBER="4"
+VERSION="2.0.0"
+BUILD_NUMBER="6"
 if [[ "$CONFIG" != "release" && "$CONFIG" != "debug" ]] || [[ "$#" -gt 2 ]] ||
     [[ -n "${2:-}" && ( "$2" != "--dmg" || "$CONFIG" != "release" ) ]]; then
     echo "Usage: $0 [release [--dmg] | debug]" >&2
@@ -34,6 +34,58 @@ echo "==> Packaging ${APP_NAME} ${VERSION}..."
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/${APP_NAME}"
 chmod +x "$MACOS_DIR/${APP_NAME}"
+
+# Use a pinned upstream release, never copy a binary or settings from a local
+# Clash Verge installation. A build with a populated cache works offline.
+HELPERS="$CONTENTS_DIR/Helpers"
+CORE_ASSET=mihomo-darwin-arm64-go122-v1.19.35.gz
+CORE_SHA256=01db91d0727da71f1b99dec4601307e4897f36b73c36c64717865ff04f824798
+CACHE="$ROOT_DIR/.build/embedded"
+mkdir -p "$HELPERS" "$CACHE" "$RESOURCES_DIR/Licenses/Mihomo"
+if [[ "$(lipo -archs "$BIN_PATH")" != "arm64" ]]; then
+    echo "This release contains the Apple Silicon build of Mihomo." >&2
+    exit 1
+fi
+if [[ ! -f "$CACHE/$CORE_ASSET" ]] || ! echo "$CORE_SHA256  $CACHE/$CORE_ASSET" | shasum -a 256 -c - >/dev/null; then
+    curl --fail --location --silent --show-error --retry 4 --retry-all-errors --connect-timeout 15 --max-time 480 \
+        "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/$CORE_ASSET" -o "$STAGE/$CORE_ASSET"
+    echo "$CORE_SHA256  $STAGE/$CORE_ASSET" | shasum -a 256 -c -
+    mv "$STAGE/$CORE_ASSET" "$CACHE/$CORE_ASSET"
+fi
+echo "$CORE_SHA256  $CACHE/$CORE_ASSET" | shasum -a 256 -c -
+gzip -dc "$CACHE/$CORE_ASSET" > "$HELPERS/mihomo"
+chmod 755 "$HELPERS/mihomo"
+cp ThirdParty/Mihomo/{LICENSE,NOTICE.txt} "$RESOURCES_DIR/Licenses/Mihomo/"
+cp .build/checkouts/Yams/LICENSE "$RESOURCES_DIR/Licenses/Yams.txt"
+
+echo "==> Building the isolated TUN helper..."
+swiftc -parse-as-library -swift-version 6 -O -target arm64-apple-macosx26.0 \
+    Sources/VergeGlass/Core/{CoreClientError,RuntimeConfig,HelperProtocol,UnixSocketTransport}.swift \
+    Sources/VergeGlassHelper/Daemon.swift -o "$HELPERS/VergeGlassHelper"
+for tool in mihomo VergeGlassHelper; do
+    codesign --force --options runtime --identifier "dev.vergeglass.app.$tool" \
+        --sign "${CODESIGN_IDENTITY:--}" "$HELPERS/$tool"
+done
+
+LOGIN="$CONTENTS_DIR/Library/LoginItems/VergeGlassLogin.app"
+mkdir -p "$LOGIN/Contents/MacOS"
+swiftc -swift-version 6 -O -target arm64-apple-macosx26.0 \
+    Sources/VergeGlassLogin/main.swift -o "$LOGIN/Contents/MacOS/VergeGlassLogin"
+cat > "$LOGIN/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>dev.vergeglass.app.login</string>
+    <key>CFBundleExecutable</key><string>VergeGlassLogin</string>
+    <key>CFBundleName</key><string>VergeGlass Login</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+    <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
+    <key>LSUIElement</key><true/>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
+</dict></plist>
+EOF
+plutil -lint "$LOGIN/Contents/Info.plist"
+codesign --force --options runtime --sign "${CODESIGN_IDENTITY:--}" "$LOGIN"
 
 # Generate a clean native Liquid Glass style AppIcon.icns
 ICONSET_DIR="$STAGE/AppIcon.iconset"
@@ -207,6 +259,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>VergeGlass · Includes Mihomo under GPLv3 and Yams under MIT</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticTermination</key>
@@ -232,6 +286,7 @@ if [[ "${2:-}" == "--dmg" ]]; then
     mkdir "$STAGE/disk"
     ditto "$BUNDLE_DIR" "$STAGE/disk/$APP_NAME.app"
     ln -s /Applications "$STAGE/disk/Applications"
+    cp ThirdParty/Mihomo/NOTICE.txt "$STAGE/disk/Mihomo-Source.txt"
     echo "==> Creating $NAME..."
     if diskutil image create from --help >/dev/null 2>&1; then
         diskutil image create from --volumeName "$APP_NAME" --format UDZO "$STAGE/disk" "$STAGE/$NAME"

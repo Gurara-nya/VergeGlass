@@ -9,6 +9,7 @@ struct OverviewView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     OverviewHeader(store: store)
+                    if store.standalone { StandaloneBanner(store: store) }
                     ProxyControlDeck(store: store)
                     LiveTrafficCard(store: store, chartHeight: min(232, max(94, geometry.size.height - 536)))
 
@@ -38,6 +39,7 @@ private struct OverviewHeader: View {
                     Text("网络概览")
                         .font(.system(size: 25, weight: .bold, design: .rounded))
                     ConnectionStatusBadge(state: store.connectionState)
+                    ProtocolTag(text: store.backendMode.title, color: .accentColor)
                 }
 
                 HStack(spacing: 12) {

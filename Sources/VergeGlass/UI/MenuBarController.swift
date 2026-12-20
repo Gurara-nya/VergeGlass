@@ -432,7 +432,7 @@ private struct MenuBarPopoverView: View {
     let presentation: PopoverPresentationState
     let onDismiss: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 23, style: .continuous)

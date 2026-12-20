@@ -51,7 +51,7 @@ struct FluidThroughputChart: View {
     let samples: [TrafficSample]
     let hoveredIndex: Int?
     let onHoverIndexChange: (Int?) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     private func label(_ value: Double) -> String {
         if value >= 1024 * 1024 {

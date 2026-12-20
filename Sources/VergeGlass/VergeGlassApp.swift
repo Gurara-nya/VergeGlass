@@ -6,10 +6,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = AppStore()
     private var menuBarController: MenuBarController?
     private var floatingHUDController: FloatingHUDController?
-    var openMainWindowHandler: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let prefs = store.startup
         NSApp.setActivationPolicy(.regular)
+        prefs.refresh()
+        if CommandLine.arguments.contains("--register-login") {
+            prefs.quiet = .login
+            Task { await prefs.setLogin(true) }
+        }
+        if prefs.rememberPage, let last = UserDefaults.standard.string(forKey: "vergeglass.lastPage"),
+           let destination = SidebarDestination(rawValue: last) {
+            store.selectedDestination = destination
+        }
+        if prefs.silent { store.setMainWindowVisible(false) }
 
         store.onOpenMainWindow = { [weak self] in
             self?.bringMainWindowToFront()
@@ -18,7 +28,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarController = MenuBarController(store: store)
         floatingHUDController = FloatingHUDController(store: store)
 
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake(_:)),
+            name: NSWorkspace.didWakeNotification, object: nil)
         store.start()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        store.startup.refresh()
+    }
+
+    @objc private func didWake(_ notification: Notification) {
+        store.wakeFromSleep()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -27,10 +47,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            bringMainWindowToFront()
+        bringMainWindowToFront()
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await store.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
         }
-        return true
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -40,9 +66,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func bringMainWindowToFront() {
         NSApp.activate(ignoringOtherApps: true)
         if let mainWin = NSApp.windows.first(where: { $0.identifier?.rawValue == "main-window" || ($0.canBecomeMain && !($0 is NSPanel)) }) {
+            if mainWin.isMiniaturized { mainWin.deminiaturize(nil) }
             mainWin.makeKeyAndOrderFront(nil)
         } else {
-            openMainWindowHandler?()
+            store.startup.windowRequest &+= 1
         }
     }
 }
@@ -55,18 +82,28 @@ struct VergeGlassApp: App {
     var body: some Scene {
         Window("VergeGlass", id: "main") {
             MainWindowView(store: appDelegate.store)
-                .onAppear {
-                    appDelegate.openMainWindowHandler = {
-                        openWindow(id: "main")
-                        NSApp.activate(ignoringOtherApps: true)
-                    }
-                }
+        }
+        .defaultLaunchBehavior(appDelegate.store.startup.silent ? .suppressed : .presented)
+        .restorationBehavior(.disabled)
+        .onChange(of: appDelegate.store.startup.windowRequest) {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
         }
         .windowStyle(.automatic)
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1120, height: 740)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("打开主窗口") { appDelegate.bringMainWindowToFront() }
+                    .keyboardShortcut("0", modifiers: .command)
+            }
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    appDelegate.store.selectedDestination = .settings
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
             CommandMenu("代理控制") {
                 Button(appDelegate.store.isProxyConnected ? "断开代理接管" : "开启代理接管") {
                     Task { await appDelegate.store.setMasterProxyEnabled(!appDelegate.store.isProxyConnected) }

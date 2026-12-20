@@ -13,8 +13,16 @@ enum Motion {
     static let hover = Animation.easeOut(duration: 0.14)
 }
 
+@propertyWrapper
+struct ReducedMotion: DynamicProperty {
+    @Environment(\.accessibilityReduceMotion) private var systemPreference
+    @AppStorage("vergeglass.reduceMotion") private var appPreference = false
+
+    var wrappedValue: Bool { systemPreference || appPreference }
+}
+
 private struct MotionPreference: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     func body(content: Content) -> some View {
         content.transaction { transaction in
@@ -37,7 +45,7 @@ extension View {
 struct TactileGlassHover: ViewModifier {
     var hoverScale: CGFloat = 1.014
     @ViewState private var isHovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     func body(content: Content) -> some View {
         content
@@ -66,7 +74,7 @@ struct LiquidShimmerOverlay: View {
     let isActive: Bool
     var cornerRadius: CGFloat = 18
     @ViewState private var phase: CGFloat = -1.2
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
         if isActive && !reduceMotion {
@@ -217,7 +225,7 @@ struct LivePulseDot: View {
     var activityLevel: Double = 0
     var size: CGFloat = 7
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
 
     private var nsColor: NSColor {
         switch state {
@@ -257,7 +265,7 @@ struct LivePulseDot: View {
 // MARK: - Smooth Pressable Card ButtonStyle
 
 struct TactileCardButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)

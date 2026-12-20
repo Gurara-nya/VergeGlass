@@ -10,9 +10,13 @@ let package = Package(
     products: [
         .executable(name: "VergeGlass", targets: ["VergeGlass"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/jpsim/Yams.git", exact: "6.4.1")
+    ],
     targets: [
         .executableTarget(
             name: "VergeGlass",
+            dependencies: ["Yams"],
             path: "Sources/VergeGlass",
             swiftSettings: [
                 .swiftLanguageMode(.v6)

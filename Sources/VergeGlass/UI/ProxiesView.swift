@@ -15,6 +15,8 @@ struct ProxiesView: View {
     @ViewState private var sortOrder: ProxySortOrder = .original
     @ViewState private var onlyHealthy: Bool = false
     @Namespace private var groupNS
+    @ReducedMotion private var reduceMotion
+    @ViewState private var switching: String?
 
     private var activeGroup: ProxyItem? {
         if let name = selectedGroupName, let match = store.orderedGroups.first(where: { $0.name == name }) {
@@ -24,7 +26,8 @@ struct ProxiesView: View {
     }
 
     private func filteredNodes(for group: ProxyItem) -> [String] {
-        let raw = group.all ?? []
+        var seen = Set<String>()
+        let raw = (group.all ?? []).filter { seen.insert($0).inserted }
         let filtered = !onlyHealthy && searchText.isEmpty ? raw : raw.filter { name in
             if !searchText.isEmpty && !name.localizedCaseInsensitiveContains(searchText) {
                 return false
@@ -54,330 +57,260 @@ struct ProxiesView: View {
     }
 
     var body: some View {
+        let group = activeGroup
+        let nodes = group.map(filteredNodes) ?? []
         VStack(spacing: 0) {
-            topControlHeader
-                .padding(.horizontal, 22)
-                .padding(.top, 18)
-                .padding(.bottom, 12)
-
-            if let group = activeGroup {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        groupActionStrip(group: group)
-                        nodesGrid(group: group)
+            VStack(alignment: .leading, spacing: 14) {
+                PageHeader {
+                    WorkspaceTitle(title: "代理节点", detail: "\(store.orderedGroups.count) 个策略组  ·  当前组 \(group?.all?.count ?? 0) 个节点")
+                } controls: {
+                    WorkspaceSearch(query: $searchText, prompt: "搜索节点")
+                    Picker("节点排序", selection: $sortOrder) {
+                        ForEach(ProxySortOrder.allCases) { option in Text(option.rawValue).tag(option) }
                     }
-                    .id(group.name)
-                    .transition(
-                        .asymmetric(
-                            insertion: .opacity.combined(with: .offset(y: 8)),
-                            removal: .opacity
-                        )
-                    )
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 24)
+                    .labelsHidden()
+                    .frame(width: 128)
+                    .help("节点排序")
+                    Toggle("隐藏超时", isOn: $onlyHealthy)
+                        .toggleStyle(.checkbox)
+                        .font(.callout)
                 }
-                .animation(Motion.morph, value: group.name)
-                .scrollContentBackground(.hidden)
+                if let group {
+                    if store.orderedGroups.count > 1 { groupPicker(group.name) }
+                    activeRoute(group: group)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
+
+            if let group {
+                if nodes.isEmpty {
+                    ContentUnavailableView {
+                        Label("没有匹配的节点", systemImage: "magnifyingglass")
+                    } actions: {
+                        Button("清除筛选") { searchText = ""; onlyHealthy = false }
+                    }
+                } else {
+                    nodesGrid(group, nodes: nodes)
+                        .id(group.name)
+                        .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 5)))
+                }
             } else {
-                ContentUnavailableView(
-                    "暂无可用策略组",
-                    systemImage: "network.slash",
-                    description: Text("请确认 Clash Verge 已加载订阅配置。")
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView {
+                    Label("暂无可用策略组", systemImage: "network.slash")
+                } actions: {
+                    Button("前往订阅管理") { store.selectedDestination = .subscriptions }
+                }
             }
         }
+        .animation(reduceMotion ? nil : Motion.page, value: group?.name)
     }
 
-    // MARK: - Group Selector & Filters
-
-    private var topControlHeader: some View {
-        let selectedName = activeGroup?.name
-        return VStack(alignment: .leading, spacing: 12) {
-            PageHeader {
-                Text("代理节点")
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
-            } controls: {
-                TextField("筛选节点…", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .frame(width: 180)
-                    .glassEffect(.regular, in: Capsule())
-
-                Picker("排序", selection: $sortOrder) {
-                    ForEach(ProxySortOrder.allCases) { order in
-                        Text(order.rawValue).tag(order)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .frame(width: 130)
-                .help("排序方式")
-
-                Toggle("隐藏超时", isOn: $onlyHealthy)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-            }
-
-            if !store.orderedGroups.isEmpty {
+    private func groupPicker(_ active: String) -> some View {
+        HStack(spacing: 8) {
+            ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    GlassEffectContainer(spacing: 8) {
-                        HStack(spacing: 8) {
-                            ForEach(store.orderedGroups) { group in
-                                let isSelected = selectedName == group.name
-                                Button {
-                                    withAnimation(Motion.bouncy) {
-                                        selectedGroupName = group.name
-                                    }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 5) {
-                                            Text(group.name)
-                                                .font(.subheadline.weight(.semibold))
-                                            ProtocolTag(text: group.type, color: isSelected ? .accentColor : .secondary)
-                                        }
-                                        if let now = group.now {
-                                            Text(now)
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                                .contentTransition(.interpolate)
-                                        }
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 9)
-                                    .background {
-                                        if isSelected {
-                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                                .fill(Color.accentColor.opacity(0.18))
-                                                .matchedGeometryEffect(id: "active-group-tab", in: groupNS)
-                                        }
-                                    }
-                                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    HStack(spacing: 6) {
+                        ForEach(store.orderedGroups) { group in
+                            let selected = active == group.name
+                            Button { selectedGroupName = group.name } label: {
+                                HStack(spacing: 6) {
+                                    Text(group.name).lineLimit(1).fontWeight(selected ? .semibold : .medium)
+                                    Text(verbatim: "\(group.all?.count ?? 0)").monospacedDigit().opacity(0.72)
                                 }
-                                .buttonStyle(TactileCardButtonStyle())
-                                .glassEffect(
-                                    isSelected
-                                        ? .regular.tint(.accentColor.opacity(0.22)).interactive()
-                                        : .regular.interactive(),
-                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                )
-                                .glassEffectID(group.name, in: groupNS)
+                                .font(.callout)
+                                .foregroundStyle(selected ? Color.primary : .secondary)
+                                .padding(.horizontal, 12)
+                                .frame(height: 31)
+                                .background {
+                                    if selected {
+                                        Capsule().fill(Color.accentColor.opacity(0.15))
+                                            .matchedGeometryEffect(id: "active-group", in: groupNS)
+                                    }
+                                }
+                                .background(.primary.opacity(0.045), in: Capsule())
+                                .contentShape(.capsule)
                             }
+                            .buttonStyle(TactileCardButtonStyle())
+                            .id(group.name)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
-                        .padding(.vertical, 4)
+                    }
+                    .padding(.vertical, 1)
+                }
+                .onChange(of: active, initial: true) { before, after in
+                    withAnimation(reduceMotion || before == after ? nil : Motion.snappy) {
+                        scroll.scrollTo(after, anchor: .center)
                     }
                 }
-                .animation(Motion.bouncy, value: selectedName)
             }
+            Menu {
+                ForEach(store.orderedGroups) { group in
+                    Button {
+                        selectedGroupName = group.name
+                    } label: {
+                        if group.name == active { Label(group.name, systemImage: "checkmark") }
+                        else { Text(group.name) }
+                    }
+                }
+            } label: { Image(systemName: "line.3.horizontal.decrease") }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 29)
+            .help("所有策略组")
+            .accessibilityLabel("选择策略组")
         }
     }
 
-    // MARK: - Group Action Strip
-
-    private func groupActionStrip(group: ProxyItem) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(group.name)
-                        .lineLimit(1)
-                        .font(.headline)
-                    Text("· 共 \(group.all?.count ?? 0) 个节点")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let now = group.now {
-                    let leaf = store.resolveLeafNodeName(startingFrom: now)
-                    Text(leaf == now ? "当前选中：\(now)" : "当前链路：\(now) → \(leaf)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+    private func activeRoute(group: ProxyItem) -> some View {
+        let current = group.now ?? "自动分配"
+        let leaf = store.resolveLeafNodeName(startingFrom: current)
+        let pending = (group.all ?? []).reduce(0) { $0 + (store.testingProxies.contains($1) ? 1 : 0) }
+        let busy = store.isTestingGroup && pending > 0
+        return GlassCard(cornerRadius: 18, padding: 15, tint: .accentColor.opacity(0.055)) {
+            HStack(spacing: 12) {
+                WorkspaceSymbol(symbol: group.canManuallySelect ? "paperplane.fill" : "arrow.triangle.branch", size: 40)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(group.name).lineLimit(1)
+                        Text("·")
+                        Text(group.canManuallySelect ? "手动选择" : group.type).fixedSize()
+                    }
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Text(verbatim: leaf == current ? current : "\(current) → \(leaf)")
+                        .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(leaf)
-                        .contentTransition(.interpolate)
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion ? nil : Motion.page, value: current)
                 }
-            }
-
-            Spacer()
-
-            Button {
-                Task { await store.testGroupDelays(group: group) }
-            } label: {
-                Label {
-                    Text(store.isTestingGroup ? "测速中…" : "全部测速")
-                        .contentTransition(.interpolate)
-                } icon: {
-                    Image(systemName: "bolt.fill")
-                        .symbolEffect(.pulse, options: .repeating, isActive: store.isTestingGroup)
-                }
-            }
-            .buttonStyle(.glass)
-            .disabled(store.isTestingGroup)
-
-            if group.canManuallySelect {
-                Button {
-                    Task { await store.autoSelectFastest(in: group) }
-                } label: {
-                    Label {
-                        Text("自动优选最快")
-                    } icon: {
-                        Image(systemName: "sparkles")
-                            .symbolEffect(.bounce, value: store.isTestingGroup)
+                Spacer(minLength: 4)
+                HStack(spacing: 8) {
+                    Button { Task { await store.testGroupDelays(group: group) } } label: {
+                        HStack(spacing: 5) {
+                            if busy { ProgressView().controlSize(.mini) }
+                            else { Image(systemName: "bolt.fill") }
+                            Text(busy ? "余 \(pending) 个" : "全部测速")
+                                .monospacedDigit()
+                        }
+                        .frame(minWidth: 72)
+                    }
+                    .buttonStyle(.glass)
+                    if group.canManuallySelect {
+                        Button { Task { await store.autoSelectFastest(in: group) } } label: {
+                            Label("自动优选", systemImage: "sparkles")
+                        }
+                        .buttonStyle(.glassProminent)
+                        .help("测速后切换至延迟最低的可用节点")
                     }
                 }
-                .buttonStyle(.glassProminent)
-                .disabled(store.isTestingGroup)
+                .fixedSize()
+                .disabled(store.isTestingGroup || switching != nil || !store.connectionState.isConnected)
             }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            LiquidShimmerOverlay(isActive: store.isTestingGroup, cornerRadius: 18)
         }
     }
 
-    // MARK: - Node Cards Grid
-
-    private func nodesGrid(group: ProxyItem) -> some View {
-        let nodes = filteredNodes(for: group)
-        return LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 218), spacing: 12)],
-            spacing: 12
-        ) {
-            ForEach(nodes, id: \.self) { nodeName in
-                let item = store.proxies[nodeName]
-                let isSelected = group.now == nodeName
-                let delay = store.effectiveDelay(for: nodeName)
-                let isTesting = store.testingProxies.contains(nodeName)
-
-                NodeGlassCard(
-                    name: nodeName,
-                    item: item,
-                    isSelected: isSelected,
-                    canSelect: group.canManuallySelect,
-                    delay: delay,
-                    isTesting: isTesting,
-                    onSelect: {
-                        guard group.canManuallySelect else { return }
-                        Task { await store.selectProxy(group: group.name, proxy: nodeName) }
-                    },
-                    onTestDelay: {
-                        Task { await store.testDelay(for: nodeName) }
-                    }
-                )
+    private func nodesGrid(_ group: ProxyItem, nodes: [String]) -> some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 246), spacing: 12)], spacing: 12) {
+                ForEach(nodes, id: \.self) { name in
+                    NodeCard(
+                        name: name, item: store.proxies[name], selected: group.now == name,
+                        canSelect: group.canManuallySelect && switching == nil,
+                        switching: switching == name, testing: store.testingProxies.contains(name),
+                        delay: store.effectiveDelay(for: name),
+                        choose: {
+                            guard switching == nil, group.canManuallySelect, group.now != name else { return }
+                            switching = name
+                            Task {
+                                defer { switching = nil }
+                                await store.selectProxy(group: group.name, proxy: name)
+                            }
+                        },
+                        measure: { Task { await store.testDelay(for: name) } }
+                    )
+                }
             }
+            .animation(reduceMotion || store.isTestingGroup ? nil : Motion.list, value: sortOrder)
+            .padding(.horizontal, 22)
+            .padding(.top, 2)
+            .padding(.bottom, 22)
         }
-        .animation(store.isTestingGroup ? nil : Motion.list, value: nodes)
-        .frame(minHeight: nodes.isEmpty ? 180 : nil)
-        .overlay {
-            if nodes.isEmpty { ContentUnavailableView("没有匹配的节点", systemImage: "magnifyingglass") }
-        }
-        .animation(Motion.bouncy, value: group.now)
+        .scrollContentBackground(.hidden)
     }
 }
 
-private struct NodeGlassCard: View {
+private struct NodeCard: View {
     let name: String
     let item: ProxyItem?
-    let isSelected: Bool
+    let selected: Bool
     let canSelect: Bool
+    let switching: Bool
+    let testing: Bool
     let delay: Int?
-    let isTesting: Bool
-    let onSelect: () -> Void
-    let onTestDelay: () -> Void
-
-    @ViewState private var isHovering = false
-    @ViewState private var isPressed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let choose: () -> Void
+    let measure: () -> Void
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Text(name)
-                    .font(.subheadline.weight(isSelected ? .bold : .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                Spacer(minLength: 4)
-
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.accentColor)
-                        .font(.body)
-                        .symbolEffect(.bounce, value: isSelected)
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+        Button(action: choose) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(verbatim: name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ZStack {
+                        if switching { ProgressView().controlSize(.small) }
+                        else if selected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                                .transition(.opacity.combined(with: .scale(scale: 0.78)))
+                        } else if canSelect {
+                            Circle().strokeBorder(.secondary.opacity(0.34), lineWidth: 1.2)
+                        }
+                    }
+                    .frame(width: 16, height: 16)
+                    .animation(reduceMotion ? nil : Motion.bouncy, value: selected)
                 }
+                .frame(height: 36, alignment: .top)
+                HStack(spacing: 6) {
+                    if let type = item?.type {
+                        ProtocolTag(text: type.uppercased(), color: item?.isGroup == true ? .indigo : .blue)
+                    }
+                    if item?.udp == true { ProtocolTag(text: "UDP", color: .teal) }
+                    Spacer(minLength: 0)
+                }
+                .padding(.trailing, item?.isBuiltInPolicy == true ? 0 : 87)
+                .frame(height: 23)
             }
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: 6) {
-                if let type = item?.type {
-                    ProtocolTag(text: type, color: protocolColor(type))
+            .padding(14)
+            .contentShape(.rect)
+        }
+        .buttonStyle(TactileCardButtonStyle())
+        .disabled(!canSelect || selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(name)
+        .overlay(alignment: .bottomTrailing) {
+            if item?.isBuiltInPolicy != true {
+                Button(action: measure) {
+                    NodeDelayBadge(delay: delay, testing: testing)
+                        .padding(.vertical, 5)
+                        .contentShape(.rect)
                 }
-                if item?.udp == true {
-                    ProtocolTag(text: "UDP", color: .teal)
-                }
-                Spacer()
-                if item?.isBuiltInPolicy != true {
-                    DelayBadge(delay: delay, isTesting: isTesting, onTap: onTestDelay)
-                }
+                .buttonStyle(TactileCardButtonStyle())
+                .disabled(testing)
+                .accessibilityLabel("测试 \(name) 的延迟")
+                .help("仅测试此节点的延迟")
+                .padding(.trailing, 13)
+                .padding(.bottom, 9)
             }
         }
-        .padding(14)
-        .frame(minHeight: 88, alignment: .topLeading)
-        .contentShape(shape)
-        .onTapGesture {
-            guard canSelect else { return }
-            withAnimation(Motion.snappy) { isPressed = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
-                withAnimation(Motion.bouncy) { isPressed = false }
-            }
-            onSelect()
-        }
-        .glassEffect(
-            isSelected
-                ? .regular.tint(.accentColor.opacity(0.28)).interactive()
-                : (isHovering ? .regular.tint(.primary.opacity(0.06)).interactive() : .regular.interactive()),
-            in: shape
-        )
-        .overlay {
-            shape
-                .strokeBorder(
-                    Color.accentColor.opacity(isSelected ? 0.58 : (isHovering ? 0.18 : 0.0)),
-                    lineWidth: isSelected ? 1.3 : 0.8
-                )
-        }
-        .scaleEffect(reduceMotion ? 1 : (isPressed ? 0.982 : (isHovering ? 1.008 : 1)))
-        .shadow(
-            color: isSelected
-                ? Color.accentColor.opacity(0.18)
-                : .black.opacity(isHovering ? 0.11 : 0.03),
-            radius: isHovering || isSelected ? 14 : 5,
-            y: isHovering ? 5 : 2
-        )
-        .animation(Motion.hover, value: isHovering)
-        .animation(Motion.bouncy, value: isSelected)
-        .animation(Motion.snappy, value: isPressed)
-        .onHover { hovering in
-            isHovering = hovering
-        }
-    }
-
-    private func protocolColor(_ type: String) -> Color {
-        switch type.lowercased() {
-        case "vless", "vmess": return .blue
-        case "trojan": return .purple
-        case "shadowsocks", "ss": return .cyan
-        case "hysteria2", "tuic", "anytls": return .mint
-        case "socks5", "http": return .orange
-        case "direct": return .green
-        case "reject", "rejectdrop": return .red
-        default: return .secondary
-        }
+        .modifier(WorkspaceTile(selected: selected))
     }
 }

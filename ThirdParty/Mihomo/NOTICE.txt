@@ -1,0 +1,13 @@
+VergeGlass 2.0 bundles the unmodified upstream Mihomo program as a separately
+executed process. The embedded Mach-O executable is signed for local packaging.
+
+Mihomo Meta v1.19.35, darwin arm64, Go 1.22.12, with_gvisor
+Copyright holders and contributors are listed in the upstream source tree.
+License: GNU GPL version 3, included in LICENSE
+Upstream: https://github.com/MetaCubeX/mihomo
+Corresponding source and build instructions:
+https://github.com/MetaCubeX/mihomo/tree/v1.19.35
+Source archive: https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.35.tar.gz
+Upstream builds: https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35
+Artifact: mihomo-darwin-arm64-go122-v1.19.35.gz
+SHA-256: 01db91d0727da71f1b99dec4601307e4897f36b73c36c64717865ff04f824798

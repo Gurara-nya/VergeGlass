@@ -218,7 +218,8 @@ final class FloatingHUDController: NSObject {
         hoverTask?.cancel()
         let target = screenRect(next.frame).insetBy(dx: -6, dy: -6)
             .intersection(screen(at: position.center))
-        let animate = !immediate && presentation.layout != next && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let animate = !immediate && presentation.layout != next && !store.startup.reduceMotion
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         setViewport(animate ? panel.frame.union(target) : target)
         presentation.layout = next
         if mode == .nodes { installDismissMonitors() } else { removeDismissMonitors() }

@@ -4,9 +4,18 @@ public final class MihomoClient: ProxyCoreClient, Sendable {
     public let endpoint: CoreEndpoint
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
+    private let tunnel: TUNChannel?
+
+    init(tunnel: TUNChannel) {
+        self.endpoint = .unixSocket(path: HelperPaths.socket)
+        self.tunnel = tunnel
+        self.decoder = JSONDecoder()
+        self.encoder = JSONEncoder()
+    }
 
     public init(endpoint: CoreEndpoint) {
         self.endpoint = endpoint
+        self.tunnel = nil
         self.decoder = JSONDecoder()
         self.encoder = JSONEncoder()
     }
@@ -109,6 +118,10 @@ public final class MihomoClient: ProxyCoreClient, Sendable {
         switch endpoint {
         case .unixSocket(let socketPath):
             let transport = UnixSocketHTTPTransport(socketPath: socketPath)
+            if let tunnel {
+                return try await tunnel.request(HelperMessage(action: .api, method: method, path: path,
+                                                              body: body, timeout: timeoutSeconds))
+            }
             let response = try await transport.send(
                 method: method,
                 path: path,
@@ -154,7 +167,7 @@ public final class MihomoClient: ProxyCoreClient, Sendable {
         switch endpoint {
         case .unixSocket(let socketPath):
             let transport = UnixSocketHTTPTransport(socketPath: socketPath)
-            let rawStream = transport.streamLines(path: path)
+            let rawStream = tunnel?.stream(path) ?? transport.streamLines(path: path)
             return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(512)) { continuation in
                 let task = Task {
                     let localDecoder = JSONDecoder()

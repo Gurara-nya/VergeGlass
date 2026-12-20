@@ -8,6 +8,7 @@ struct SubscriptionsView: View {
     @ViewState private var showingImportSheet = false
     @ViewState private var editingProfile: SubscriptionProfile?
     @ViewState private var deletingProfile: SubscriptionProfile?
+    @ReducedMotion private var reduceMotion
 
     private var filteredProfiles: [SubscriptionProfile] {
         guard !searchText.isEmpty else { return store.profiles }
@@ -20,71 +21,69 @@ struct SubscriptionsView: View {
 
     var body: some View {
         let profiles = filteredProfiles
+        let active = profiles.first { $0.uid == store.currentProfileUID }
+        let others = profiles.filter { $0.uid != active?.uid }
         VStack(spacing: 0) {
             headerBar
                 .padding(.horizontal, 22)
                 .padding(.top, 18)
-                .padding(.bottom, 12)
+                .padding(.bottom, 15)
 
             if store.profiles.isEmpty {
-                emptyState
+                ContentUnavailableView {
+                    Label("还没有订阅", systemImage: "tray")
+                } description: {
+                    Text("导入 Clash 或 Mihomo 订阅，或从现有资料库迁移。")
+                } actions: {
+                    HStack {
+                        if store.standalone && store.canMigrate { MigrateButton(store: store) }
+                        Button("导入订阅") { showingImportSheet = true }.buttonStyle(.glassProminent)
+                    }
+                }
             } else if profiles.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             } else {
                 ScrollView {
-                    VStack(spacing: 16) {
-                        if let active = store.activeProfile, searchText.isEmpty {
-                            activeHeroCard(active)
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let active {
+                            card(active)
+                                .id(active.uid)
+                                .transition(.opacity)
                         }
+                        if !others.isEmpty {
+                            HStack(spacing: 8) {
+                                Text(searchText.isEmpty ? (active == nil ? "所有配置" : "其他配置") : "匹配的配置")
+                                    .font(.callout.weight(.semibold))
+                                Text(verbatim: "\(others.count)").font(.caption.monospacedDigit())
+                                Divider().frame(height: 11)
+                                Text(store.standalone && store.startup.autoUpdates ? "按订阅周期更新" :
+                                     (store.standalone ? "手动更新" : "由外部客户端管理"))
+                                    .font(.caption)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 3)
+                            .padding(.top, 2)
 
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 286), spacing: 14)],
-                            spacing: 14
-                        ) {
-                            ForEach(profiles) { profile in
-                                SubscriptionGlassCard(
-                                    profile: profile,
-                                    isActive: profile.uid == store.currentProfileUID,
-                                    isUpdating: store.updatingProfileUIDs.contains(profile.uid),
-                                    isActivating: store.activatingProfileUID == profile.uid,
-                                    onActivate: {
-                                        Task { await store.activateProfile(uid: profile.uid) }
-                                    },
-                                    onUpdate: {
-                                        Task { await store.updateProfile(uid: profile.uid) }
-                                    },
-                                    onEdit: {
-                                        editingProfile = profile
-                                    },
-                                    onCopyURL: {
-                                        if let url = profile.url {
-                                            NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString(url, forType: .string)
-                                            store.showToast("已复制订阅链接")
-                                        }
-                                    },
-                                    onRevealFile: {
-                                        store.revealProfileInFinder(profile)
-                                    },
-                                    onDelete: {
-                                        deletingProfile = profile
-                                    }
-                                )
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 302), spacing: 14)], spacing: 14) {
+                                ForEach(others) { profile in
+                                    card(profile).transition(.opacity)
+                                }
                             }
                         }
-                        .animation(Motion.morph, value: profiles.map(\.uid))
                     }
                     .padding(.horizontal, 22)
-                    .padding(.bottom, 24)
+                    .padding(.top, 2)
+                    .padding(.bottom, 22)
+                    .animation(reduceMotion ? nil : Motion.list, value: store.currentProfileUID)
                 }
                 .scrollContentBackground(.hidden)
             }
         }
         .sheet(isPresented: $showingImportSheet) {
-            ImportSubscriptionSheet(store: store)
+            SubscriptionEditor(store: store, profile: nil)
         }
         .sheet(item: $editingProfile) { profile in
-            EditSubscriptionSheet(store: store, profile: profile)
+            SubscriptionEditor(store: store, profile: profile)
         }
         .alert(
             "删除订阅「\(deletingProfile?.name ?? "")」？",
@@ -103,32 +102,16 @@ struct SubscriptionsView: View {
                 deletingProfile = nil
             }
         } message: {
-            Text("该操作会同步从 Clash Verge 的 profiles.yaml 与本地目录移除此订阅文件，且不可撤销。")
+            Text(store.standalone ? "将删除独立资料库中的此订阅，Clash Verge 原件保持不变。" : "将从 Clash Verge 资料库移除此订阅及文件，且不可撤销。")
         }
     }
 
-    // MARK: - Header
-
     private var headerBar: some View {
         PageHeader {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text("订阅管理")
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                    ProtocolTag(text: "\(store.profiles.count) 个配置", color: .blue)
-                }
-                Text("与 Clash Verge 共享订阅和当前配置")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            WorkspaceTitle(title: "订阅管理",
+                           detail: "\(store.profiles.count) 个配置  ·  \(store.standalone ? "独立资料库" : "与 Clash Verge 共享")")
         } controls: {
-            TextField("搜索订阅名称 / 域名…", text: $searchText)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .frame(width: 190)
-                .glassEffect(.regular, in: Capsule())
-
+            WorkspaceSearch(query: $searchText, prompt: "搜索名称或域名")
             Button {
                 Task { await store.updateAllRemoteProfiles() }
             } label: {
@@ -136,96 +119,49 @@ struct SubscriptionsView: View {
                     Text(store.isUpdatingAllProfiles ? "更新中…" : "全部更新")
                 } icon: {
                     Image(systemName: "arrow.trianglehead.2.clockwise")
-                        .symbolEffect(.rotate, options: .repeating, isActive: store.isUpdatingAllProfiles)
+                        .symbolEffect(.rotate, options: .repeating, isActive: store.isUpdatingAllProfiles && !reduceMotion)
                 }
             }
             .buttonStyle(.glass)
-            .disabled(store.isUpdatingAllProfiles || store.profiles.isEmpty)
-
-            Button {
-                showingImportSheet = true
-            } label: {
+            .disabled(!store.canChangeBackend || !store.profiles.contains { $0.type == .remote })
+            Button { showingImportSheet = true } label: {
                 Label("导入订阅", systemImage: "plus")
             }
             .buttonStyle(.glassProminent)
+            .disabled(!store.canChangeBackend)
         }
     }
 
-    // MARK: - Active Hero Banner
-
-    private func activeHeroCard(_ profile: SubscriptionProfile) -> some View {
-        let isBusy = store.updatingProfileUIDs.contains(profile.uid) || store.activatingProfileUID == profile.uid
-        return GlassCard(cornerRadius: 24, padding: 20, tint: .accentColor.opacity(0.10)) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.accentColor.opacity(0.18))
-                            .frame(width: 44, height: 44)
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.title2)
-                            .foregroundStyle(Color.accentColor)
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Text(profile.name)
-                                .font(.title3.weight(.bold))
-                                .lineLimit(1)
-                                .help(profile.name)
-                            ProtocolTag(text: "当前运行", color: .green)
-                            if let count = profile.nodeCount, count > 0 {
-                                ProtocolTag(text: "\(count) 节点", color: .cyan)
-                            }
-                        }
-                        Text("上次更新：\(Self.formatUpdatedTime(profile.updatedAt)) · \(profile.type.displayTitle)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    if profile.type == .remote {
-                        Button {
-                            Task { await store.updateProfile(uid: profile.uid) }
-                        } label: {
-                            Label {
-                                Text(isBusy ? "更新并重载中…" : "更新并热重载")
-                            } icon: {
-                                Image(systemName: "arrow.clockwise")
-                                    .symbolEffect(.rotate, options: .repeating, isActive: isBusy)
-                            }
-                        }
-                        .buttonStyle(.glassProminent)
-                        .disabled(isBusy)
-                    }
+    private func card(_ profile: SubscriptionProfile) -> some View {
+        SubscriptionCard(
+            profile: profile,
+            isActive: profile.uid == store.currentProfileUID,
+            isUpdating: store.updatingProfileUIDs.contains(profile.uid),
+            isActivating: store.activatingProfileUID == profile.uid,
+            onActivate: {
+                Task { await store.activateProfile(uid: profile.uid) }
+            },
+            onUpdate: {
+                Task { await store.updateProfile(uid: profile.uid) }
+            },
+            onEdit: {
+                editingProfile = profile
+            },
+            onCopyURL: {
+                if let url = profile.url {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(url, forType: .string)
+                    store.showToast("已复制订阅链接")
                 }
-
-                if let info = profile.userInfo, info.total > 0 {
-                    QuotaProgressBar(userInfo: info)
-                }
-            }
-        }
-        .overlay {
-            LiquidShimmerOverlay(isActive: isBusy, cornerRadius: 24)
-        }
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 14) {
-            ContentUnavailableView(
-                "尚未导入订阅配置",
-                systemImage: "tray",
-                description: Text("点击右上角「导入订阅」粘贴 Clash 订阅地址即可使用。")
-            )
-            Button {
-                showingImportSheet = true
-            } label: {
-                Label("导入第一个订阅", systemImage: "plus")
-            }
-            .buttonStyle(.glassProminent)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            },
+            onRevealFile: {
+                store.revealProfileInFinder(profile)
+            },
+            onDelete: {
+                deletingProfile = profile
+            },
+            locked: !store.canChangeBackend
+        )
     }
 
     private static let formatter: RelativeDateTimeFormatter = {
@@ -235,15 +171,13 @@ struct SubscriptionsView: View {
         return formatter
     }()
 
-    static func formatUpdatedTime(_ date: Date?) -> String {
-        guard let date else { return "未知" }
-        return formatter.localizedString(for: date, relativeTo: Date())
+    static func updatedTime(_ date: Date?) -> String {
+        guard let date else { return "暂无更新记录" }
+        return formatter.localizedString(for: date, relativeTo: Date()) + "更新"
     }
 }
 
-// MARK: - Subscription Glass Card
-
-private struct SubscriptionGlassCard: View {
+private struct SubscriptionCard: View {
     let profile: SubscriptionProfile
     let isActive: Bool
     let isUpdating: Bool
@@ -254,409 +188,315 @@ private struct SubscriptionGlassCard: View {
     let onCopyURL: () -> Void
     let onRevealFile: () -> Void
     let onDelete: () -> Void
+    let locked: Bool
 
-    @ViewState private var isHovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var isBusy: Bool { isUpdating || isActivating }
+    @ReducedMotion private var reduceMotion
+    private var busy: Bool { isUpdating || isActivating }
+    private var accent: Color { isActive ? .accentColor : (profile.type == .remote ? .teal : .indigo) }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: isActive ? 15 : 12) {
+            HStack(spacing: 10) {
+                WorkspaceSymbol(symbol: isActive ? "checkmark.seal.fill" :
+                                    (profile.type == .remote ? "cloud.fill" : "doc.text.fill"),
+                                color: accent, size: isActive ? 41 : 34)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(profile.name)
-                            .font(.headline)
+                    HStack(spacing: 8) {
+                        Text(verbatim: profile.name)
+                            .font(.system(size: isActive ? 16 : 13.5, weight: .semibold))
                             .lineLimit(1)
-
-                        if isActive {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(Color.accentColor)
-                                .symbolEffect(.bounce, value: isActive)
-                        }
+                            .truncationMode(.middle)
+                            .help(profile.name)
+                        if isActive { ProtocolTag(text: "当前配置", color: .accentColor).fixedSize() }
                     }
-
-                    HStack(spacing: 6) {
-                        ProtocolTag(text: profile.type.displayTitle, color: profile.type == .remote ? .blue : .orange)
+                    HStack(spacing: 5) {
+                        Text(profile.type.displayTitle)
                         if let count = profile.nodeCount, count > 0 {
-                            ProtocolTag(text: "\(count) 节点", color: .teal)
+                            Text("·  \(count) 个节点")
                         }
                         if profile.useProxyForUpdate {
-                            ProtocolTag(text: "代理更新", color: .purple)
+                            Image(systemName: "network").help("通过代理更新")
+                        }
+                        if isActive {
+                            Text("·  \(SubscriptionsView.updatedTime(profile.updatedAt))")
                         }
                     }
-                }
-
-                Spacer()
-
-                Menu {
-                    if profile.type == .remote {
-                        Button("立即更新订阅", systemImage: "arrow.clockwise", action: onUpdate)
-                        Button("复制订阅链接", systemImage: "doc.on.doc", action: onCopyURL)
-                    }
-                    Button("编辑配置信息", systemImage: "pencil", action: onEdit)
-                    Button("在 Finder 中显示 YAML", systemImage: "folder", action: onRevealFile)
-                    Divider()
-                    Button("删除订阅", systemImage: "trash", role: .destructive, action: onDelete)
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-                .menuStyle(.borderlessButton)
-                .frame(width: 26, height: 26)
-            }
-
-            if let info = profile.userInfo, info.total > 0 {
-                QuotaProgressBar(userInfo: info)
-            } else {
-                Text(profile.url.flatMap { URL(string: $0)?.host } ?? profile.file)
-                    .font(.caption.monospaced())
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .padding(.vertical, 6)
+                }
+                Spacer(minLength: 0)
+                if isActive && profile.type == .remote { refresh }
+                moreActions
             }
+            .frame(height: isActive ? 42 : 36)
 
-            HStack(spacing: 8) {
-                Text("更新：\(SubscriptionsView.formatUpdatedTime(profile.updatedAt))")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            QuotaMeter(profile: profile)
+                .frame(height: 36)
 
-                Spacer()
-
-                if profile.type == .remote {
-                    Button(action: onUpdate) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.caption.weight(.semibold))
-                            .symbolEffect(.rotate, options: .repeating, isActive: isUpdating)
+            if !isActive {
+                HStack(spacing: 8) {
+                    Text(SubscriptionsView.updatedTime(profile.updatedAt))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if profile.type == .remote { refresh }
+                    Button(action: onActivate) {
+                        if isActivating {
+                            ProgressView().controlSize(.mini).frame(width: 44)
+                        } else {
+                            Text("启用").frame(minWidth: 34)
+                        }
                     }
                     .buttonStyle(.glass)
                     .controlSize(.small)
-                    .disabled(isBusy)
-                    .help("更新此订阅")
+                    .disabled(locked || busy)
                 }
-
-                Button(action: onActivate) {
-                    if isActivating {
-                        Label("加载中…", systemImage: "hourglass")
-                            .font(.caption.weight(.semibold))
-                    } else if isActive {
-                        Label("已启用", systemImage: "checkmark")
-                            .font(.caption.weight(.semibold))
-                    } else {
-                        Text("启用")
-                            .font(.caption.weight(.semibold))
-                    }
-                }
-                .buttonStyle(.glassProminent)
-                .controlSize(.small)
-                .disabled(isBusy)
+                .frame(height: 25)
             }
         }
-        .padding(16)
-        .frame(minHeight: 146, alignment: .topLeading)
-        .glassEffect(
-            isActive
-                ? .regular.tint(.accentColor.opacity(0.22)).interactive()
-                : (isHovering ? .regular.tint(.primary.opacity(0.05)).interactive() : .regular.interactive()),
-            in: shape
-        )
-        .overlay {
-            LiquidShimmerOverlay(isActive: isBusy, cornerRadius: 20)
+        .padding(isActive ? 18 : 15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(WorkspaceTile(selected: isActive, radius: isActive ? 19 : 16))
+        .overlay { LiquidShimmerOverlay(isActive: busy, cornerRadius: isActive ? 19 : 16) }
+    }
+
+    private var refresh: some View {
+        Button(action: onUpdate) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.clockwise")
+                    .symbolEffect(.rotate, options: .repeating, isActive: isUpdating && !reduceMotion)
+                if isActive { Text(isUpdating ? "更新中…" : "更新并重载") }
+            }
         }
-        .overlay {
-            shape.strokeBorder(
-                Color.accentColor.opacity(isActive ? 0.58 : (isHovering ? 0.18 : 0)),
-                lineWidth: isActive ? 1.3 : 0.8
-            )
+        .controlSize(isActive ? .regular : .small)
+        .buttonStyle(.glass)
+        .fixedSize()
+        .disabled(busy || locked)
+        .help(isActive ? "更新当前订阅并重载内核" : "更新此订阅")
+        .accessibilityLabel("更新订阅")
+    }
+
+    private var moreActions: some View {
+        Menu {
+            Button("编辑配置", systemImage: "pencil", action: onEdit).disabled(locked)
+            if profile.type == .remote {
+                Button("复制订阅链接", systemImage: "doc.on.doc", action: onCopyURL)
+                    .disabled(profile.url == nil)
+            }
+            Button("在 Finder 中显示", systemImage: "folder", action: onRevealFile)
+            Divider()
+            Button("删除配置", systemImage: "trash", role: .destructive, action: onDelete)
+                .disabled(isActive || locked)
+        } label: {
+            Image(systemName: "ellipsis").font(.body.weight(.semibold))
+                .frame(width: 26, height: 26)
+                .background(.primary.opacity(0.06), in: Circle())
         }
-        .scaleEffect(isHovering && !reduceMotion ? 1.006 : 1.0)
-        .shadow(
-            color: isActive ? Color.accentColor.opacity(0.15) : .black.opacity(isHovering ? 0.10 : 0.03),
-            radius: isHovering || isActive ? 14 : 5,
-            y: isHovering ? 5 : 2
-        )
-        .animation(Motion.hover, value: isHovering)
-        .animation(Motion.bouncy, value: isActive)
-        .onHover { isHovering = $0 }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 28)
+        .accessibilityLabel("更多操作")
     }
 }
 
-// MARK: - Subscription Traffic Quota Progress Bar
+private struct QuotaMeter: View {
+    let profile: SubscriptionProfile
+    @ReducedMotion private var reduceMotion
 
-private struct QuotaProgressBar: View {
-    let userInfo: SubscriptionUserInfo
-
-    private var barColors: [Color] {
-        if userInfo.usageFraction > 0.88 {
-            return [.orange, .red]
-        } else if userInfo.usageFraction > 0.65 {
-            return [.cyan, .orange]
+    var body: some View {
+        let info = profile.userInfo
+        let fraction = info?.usageFraction ?? 0
+        let hasQuota = (info?.total ?? 0) > 0
+        let tint: Color = fraction >= 0.9 ? .orange : .teal
+        VStack(spacing: 7) {
+            HStack(spacing: 6) {
+                if let info, hasQuota {
+                    Text(verbatim: "\(ByteFormat.bytes(info.used)) / \(ByteFormat.bytes(info.total))")
+                        .fontWeight(.medium).minimumScaleFactor(0.82)
+                        .help("已用 \(Int(fraction * 100))% · 剩余 \(ByteFormat.bytes(info.remaining))")
+                } else {
+                    Label(profile.type == .local ? profile.file : "未提供流量配额",
+                          systemImage: profile.type == .local ? "doc.text" : "chart.bar")
+                        .truncationMode(.middle).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Text(expiryLabel)
+                    .foregroundStyle((info?.daysUntilExpire ?? 99) <= 7 ? Color.orange : .secondary)
+                    .fixedSize()
+            }
+            .font(.caption.monospacedDigit())
+            .lineLimit(1)
+            GeometryReader { geo in
+                Capsule()
+                    .fill(.primary.opacity(0.08))
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(LinearGradient(colors: [tint, fraction >= 0.9 ? .red : .blue], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: fraction > 0 ? max(3, geo.size.width * fraction) : 0)
+                            .animation(reduceMotion ? nil : Motion.morph, value: fraction)
+                    }
+            }.frame(height: 5).opacity(hasQuota ? 1 : 0)
         }
-        return [.cyan, .blue, .indigo]
+        .accessibilityElement(children: .combine)
     }
 
     private var expiryLabel: String {
-        guard let days = userInfo.daysUntilExpire else { return "长期有效" }
-        if days < 0 { return "已过期" }
-        if days == 0 { return "今日到期" }
-        return "剩余 \(days) 天"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(verbatim: "已用 \(ByteFormat.bytes(userInfo.used)) / \(ByteFormat.bytes(userInfo.total))")
-                    .font(.caption2.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.primary.opacity(0.88))
-                Spacer()
-                Text(verbatim: expiryLabel)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle((userInfo.daysUntilExpire ?? 99) <= 7 ? .orange : .secondary)
-            }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(.primary.opacity(0.08))
-                    Capsule()
-                        .fill(LinearGradient(colors: barColors, startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(6, geo.size.width * userInfo.usageFraction))
-                        .animation(.smooth(duration: 0.5), value: userInfo.usageFraction)
-                }
-            }
-            .frame(height: 5)
-        }
+        guard let days = profile.userInfo?.daysUntilExpire else { return profile.type == .local ? "" : "到期未知" }
+        if days < 0 || (profile.userInfo?.expire ?? .infinity) <= Date().timeIntervalSince1970 { return "已过期" }
+        return days == 0 ? "今日到期" : "剩余 \(days) 天"
     }
 }
 
-// MARK: - Import Remote Subscription Sheet
+// MARK: - Import and edit
 
-private struct ImportSubscriptionSheet: View {
-    @Bindable var store: AppStore
+private struct SubscriptionEditor: View {
+    let store: AppStore
+    let profile: SubscriptionProfile?
     @Environment(\.dismiss) private var dismiss
-
     @ViewState private var name = ""
     @ViewState private var urlString = ""
-    @ViewState private var updateIntervalHours = 24
+    @ViewState private var interval = 1440
+    @ViewState private var automatic = true
     @ViewState private var useProxy = false
-    @ViewState private var activateImmediately = true
-    @ViewState private var isImporting = false
-    @ViewState private var errorMessage: String?
+    @ViewState private var activate = true
+    @ViewState private var revealURL = false
+    @ViewState private var saving = false
+    @ViewState private var message: String?
+
+    private var isRemote: Bool { profile?.type != .local }
+    private var intervals: [Int] { Array(Set([15, 30, 60, 360, 720, 1440, 10080, interval])).sorted() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Label("导入远程订阅", systemImage: "link.badge.plus")
-                    .font(.title3.weight(.bold))
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 11) {
+                WorkspaceSymbol(symbol: profile == nil ? "square.and.arrow.down" : "pencil")
+                Text(profile == nil ? "导入订阅" : "编辑配置").font(.title2.weight(.bold))
                 Spacer()
-                Button("取消") { dismiss() }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("订阅链接 (Clash / Mihomo YAML)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        if let str = NSPasteboard.general.string(forType: .string) {
-                            urlString = str.trimmingCharacters(in: .whitespacesAndNewlines)
-                        }
-                    } label: {
-                        Label("粘贴剪贴板", systemImage: "doc.on.clipboard")
-                            .font(.caption2)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("配置名称").fontWeight(.medium)
+                TextField(profile == nil ? "留空则自动识别" : "配置名称", text: $name)
+                    .textFieldStyle(.roundedBorder)
+            }
+            if isRemote {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("订阅链接").fontWeight(.medium)
+                        Spacer()
+                        Button {
+                            if let value = NSPasteboard.general.string(forType: .string) {
+                                urlString = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                        } label: { Label("粘贴", systemImage: "doc.on.clipboard") }
+                        .controlSize(.small)
+                        .buttonStyle(.glass)
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.mini)
-                }
-
-                TextField("https://example.com/api/v1/client/subscribe?token=...", text: $urlString)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("配置名称（留空则自动从订阅头提取）")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("例如：主力机场 / 日本专线", text: $name)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            HStack(spacing: 16) {
-                Picker("更新周期", selection: $updateIntervalHours) {
-                    Text("1 小时").tag(1)
-                    Text("6 小时").tag(6)
-                    Text("12 小时").tag(12)
-                    Text("24 小时").tag(24)
-                    Text("7 天").tag(168)
-                }
-                .pickerStyle(.menu)
-                .frame(width: 170)
-
-                Spacer()
-
-                Toggle("优先走代理拉取", isOn: $useProxy)
-                    .toggleStyle(.checkbox)
-            }
-
-            Toggle("导入成功后立即启用并热重载内核", isOn: $activateImmediately)
-                .toggleStyle(.switch)
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-
-            HStack {
-                Spacer()
-                Button {
-                    Task { await performImport() }
-                } label: {
-                    if isImporting {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("拉取并校验中…")
+                    HStack {
+                        Group {
+                            if revealURL { TextField("https://…", text: $urlString) }
+                            else { SecureField("https://…", text: $urlString) }
+                        }.textFieldStyle(.roundedBorder)
+                        Button { revealURL.toggle() } label: {
+                            Image(systemName: revealURL ? "eye.slash" : "eye")
+                                .frame(width: 21)
                         }
+                        .buttonStyle(.plain)
+                        .help(revealURL ? "隐藏链接" : "显示链接")
+                    }
+                }
+                VStack(spacing: 12) {
+                    HStack {
+                        Text("更新周期")
+                        Spacer()
+                        Picker("更新周期", selection: $interval) {
+                            ForEach(intervals, id: \.self) { minutes in
+                                Text(Self.intervalTitle(minutes)).tag(minutes)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 140)
+                    }
+                    if profile != nil {
+                        line("允许自动更新", isOn: $automatic)
                     } else {
-                        Label("拉取并导入", systemImage: "arrow.down.circle.fill")
+                        line("导入后立即启用", isOn: $activate)
                     }
+                    line("更新时优先使用本机代理", isOn: $useProxy)
                 }
-                .buttonStyle(.glassProminent)
-                .disabled(isImporting || urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .padding(14)
+                .background(.primary.opacity(0.045), in: .rect(cornerRadius: 14))
+                if store.standalone && !store.startup.autoUpdates && automatic {
+                    Text("自动更新已全局关闭，可在「设置 → 节点与订阅」开启。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
-        }
-        .padding(22)
-        .frame(width: 480)
-    }
-
-    private func performImport() async {
-        isImporting = true
-        errorMessage = nil
-        defer { isImporting = false }
-
-        do {
-            _ = try await store.importRemoteProfile(
-                name: name.isEmpty ? nil : name,
-                url: urlString,
-                updateIntervalMinutes: updateIntervalHours * 60,
-                useProxy: useProxy,
-                activateImmediately: activateImmediately
-            )
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-}
-
-// MARK: - Edit Subscription Sheet
-
-private struct EditSubscriptionSheet: View {
-    @Bindable var store: AppStore
-    let profile: SubscriptionProfile
-    @Environment(\.dismiss) private var dismiss
-
-    @ViewState private var name: String = ""
-    @ViewState private var urlString: String = ""
-    @ViewState private var updateIntervalHours: Int = 24
-    @ViewState private var allowAutoUpdate: Bool = true
-    @ViewState private var useProxyForUpdate: Bool = false
-    @ViewState private var errorMessage: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+            if let message { Text(message).foregroundStyle(.red).font(.callout) }
             HStack {
-                Label("编辑订阅设置", systemImage: "pencil.circle.fill")
-                    .font(.title3.weight(.bold))
+                if saving {
+                    ProgressView().controlSize(.small)
+                    Text(profile == nil ? "正在下载并校验…" : "正在保存…").font(.callout)
+                }
                 Spacer()
-                Button("取消") { dismiss() }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("名称")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField("订阅名称", text: $name)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            if profile.type == .remote {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("订阅链接")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    TextField("https://...", text: $urlString)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                HStack(spacing: 16) {
-                    Picker("更新周期", selection: $updateIntervalHours) {
-                        Text("1 小时").tag(1)
-                        Text("6 小时").tag(6)
-                        Text("12 小时").tag(12)
-                        Text("24 小时").tag(24)
-                        Text("7 天").tag(168)
-                    }
-                    .pickerStyle(.menu)
-                    .frame(width: 170)
-
-                    Spacer()
-
-                    Toggle("允许自动更新", isOn: $allowAutoUpdate)
-                        .toggleStyle(.checkbox)
-                }
-
-                Toggle("更新时优先使用本机代理端口拉取", isOn: $useProxyForUpdate)
-                    .toggleStyle(.switch)
-            }
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            HStack {
-                Spacer()
-                Button("保存修改") {
-                    Task {
-                        do {
-                            try await store.editProfile(
-                                uid: profile.uid,
-                                name: name,
-                                url: profile.type == .remote ? urlString : nil,
-                                updateIntervalMinutes: updateIntervalHours * 60,
-                                allowAutoUpdate: allowAutoUpdate,
-                                useProxyForUpdate: useProxyForUpdate
-                            )
-                            dismiss()
-                        } catch {
-                            errorMessage = error.localizedDescription
-                        }
-                    }
-                }
-                .buttonStyle(.glassProminent)
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.glass)
+                Button(profile == nil ? "导入订阅" : "保存修改") { Task { await save() } }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isRemote && urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(22)
-        .frame(width: 460)
+        .padding(24)
+        .frame(width: 470)
+        .disabled(saving)
+        .interactiveDismissDisabled(saving)
         .onAppear {
+            guard let profile else { return }
             name = profile.name
             urlString = profile.url ?? ""
-            updateIntervalHours = max(1, profile.updateIntervalMinutes / 60)
-            allowAutoUpdate = profile.allowAutoUpdate
-            useProxyForUpdate = profile.useProxyForUpdate
+            interval = profile.updateIntervalMinutes
+            automatic = profile.allowAutoUpdate
+            useProxy = profile.useProxyForUpdate
+        }
+    }
+
+    private func line(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
+    }
+
+    static func intervalTitle(_ minutes: Int) -> String {
+        if minutes.isMultiple(of: 1440) { return "\(minutes / 1440) 天" }
+        if minutes.isMultiple(of: 60) { return "\(minutes / 60) 小时" }
+        return "\(minutes) 分钟"
+    }
+
+    private func save() async {
+        guard !saving else { return }
+        if isRemote {
+            let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: trimmed), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host?.isEmpty == false else {
+                message = "请填写有效的 HTTP 或 HTTPS 订阅链接。"
+                return
+            }
+        }
+        saving = true
+        defer { saving = false }
+        do {
+            if let profile {
+                try await store.editProfile(uid: profile.uid, name: name, url: isRemote ? urlString : nil,
+                                            updateIntervalMinutes: interval, allowAutoUpdate: automatic,
+                                            useProxyForUpdate: useProxy)
+            } else {
+                _ = try await store.importRemoteProfile(name: name.isEmpty ? nil : name, url: urlString,
+                    updateIntervalMinutes: interval, useProxy: useProxy, activateImmediately: activate)
+            }
+            dismiss()
+        } catch {
+            message = (error as? YAMLConfigError)?.localizedDescription ??
+                (profile == nil ? "导入失败，请检查订阅格式、地址和网络连接。" : "保存失败，请检查配置和资料库。")
         }
     }
 }
