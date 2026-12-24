@@ -1,4 +1,4 @@
-VergeGlass 2.0 bundles the unmodified upstream Mihomo program as a separately
+VergeGlass 2.2 bundles the unmodified upstream Mihomo program as a separately
 executed process. The embedded Mach-O executable is signed for local packaging.
 
 Mihomo Meta v1.19.35, darwin arm64, Go 1.22.12, with_gvisor

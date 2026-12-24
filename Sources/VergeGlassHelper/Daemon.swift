@@ -18,7 +18,7 @@ private actor CoreOwner {
         try? FileManager.default.removeItem(at: home.appendingPathComponent("runtime.json"))
     }
 
-    func run(_ request: HelperMessage, from id: UUID) async throws -> Data {
+    func run(_ request: HelperMessage, from id: UUID, allowedUser: uid_t) async throws -> Data {
         switch request.action {
         case .ping: return Data()
         case .stop:
@@ -36,6 +36,7 @@ private actor CoreOwner {
             guard attrs[.type] as? FileAttributeType == .typeDirectory,
                   attrs[.ownerAccountID] as? Int == 0 else { throw RuntimeFailure("服务运行目录不安全。") }
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.path)
+            syncGeoDatabases(for: allowedUser)
             try ManagedProcess.validate(executable: binary, home: home, config: config)
             stop(id)
             try? FileManager.default.removeItem(atPath: HelperPaths.socket)
@@ -56,12 +57,62 @@ private actor CoreOwner {
         }
     }
 
+    /// Safely copies regular geo database files from the authorized user's standalone library
+    /// using O_NOFOLLOW + uid/size verification so offline TUN validation never stalls on GEOIP/GEOSITE rules.
+    private func syncGeoDatabases(for uid: uid_t) {
+        guard uid > 0, let pw = getpwuid(uid), let dirPtr = pw.pointee.pw_dir else { return }
+        let userHome = String(cString: dirPtr)
+        let libraryDir = URL(fileURLWithPath: userHome, isDirectory: true)
+            .appendingPathComponent("Library/Application Support/VergeGlass/Library", isDirectory: true)
+        let geoNames = ["Country.mmdb", "ASN.mmdb", "geoip.dat", "geosite.dat"]
+        let fm = FileManager.default
+
+        for name in geoNames {
+            let srcPath = libraryDir.appendingPathComponent(name).path
+            let dstURL = home.appendingPathComponent(name)
+            let fd = Darwin.open(srcPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            defer { Darwin.close(fd) }
+
+            var st = stat()
+            guard Darwin.fstat(fd, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_uid == uid,
+                  st.st_size > 0,
+                  st.st_size <= 128 * 1024 * 1024 else { continue }
+
+            if let dstAttrs = try? fm.attributesOfItem(atPath: dstURL.path),
+               dstAttrs[.type] as? FileAttributeType == .typeRegular,
+               (dstAttrs[.size] as? NSNumber)?.int64Value == Int64(st.st_size) {
+                continue
+            }
+
+            var data = Data(count: Int(st.st_size))
+            let readOK = data.withUnsafeMutableBytes { rawBuf -> Bool in
+                guard let base = rawBuf.baseAddress else { return false }
+                var offset = 0
+                while offset < rawBuf.count {
+                    let n = Darwin.read(fd, base.advanced(by: offset), rawBuf.count - offset)
+                    if n > 0 { offset += n }
+                    else if n < 0 && errno == EINTR { continue }
+                    else { return false }
+                }
+                return true
+            }
+            guard readOK else { continue }
+            try? data.write(to: dstURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dstURL.path)
+        }
+    }
+
     // Never forward the general configuration reloader, firmware updater or a user
     // supplied path. The protected controller is not accessible outside the helper.
     private func validate(_ req: HelperMessage) throws {
         let path = req.path
         guard path.utf8.count < 8192, path.utf8.allSatisfy({ (33...126).contains($0) }),
-              !path.contains(".."), (req.body?.count ?? 0) < 65536 else { throw RuntimeFailure("无效请求。") }
+              !Self.hasTraversalSegment(path), (req.body?.count ?? 0) < 65536 else {
+            throw RuntimeFailure("无效请求。")
+        }
         switch req.method {
         case "GET":
             if ["/version", "/configs", "/proxies", "/connections", "/rules"].contains(path) { return }
@@ -75,10 +126,31 @@ private actor CoreOwner {
                let obj = try? RuntimeConfig.object(data), obj.count == 1, obj["name"] is String { return }
         case "PATCH":
             if path == "/configs", let data = req.body, let obj = try? RuntimeConfig.object(data),
-               obj.keys.allSatisfy({ ["mode", "ipv6", "allow-lan"].contains($0) }) { return }
+               obj.keys.allSatisfy({ ["mode", "ipv6", "allow-lan", "log-level"].contains($0) }) {
+                if let level = obj["log-level"] {
+                    guard let levelStr = level as? String,
+                          ["debug", "info", "warning", "error", "silent"].contains(levelStr) else {
+                        throw RuntimeFailure("无效日志级别。")
+                    }
+                }
+                return
+            }
         default: break
         }
         throw RuntimeFailure("后台服务已拒绝未授权的请求。")
+    }
+
+    private static func hasTraversalSegment(_ rawPath: String) -> Bool {
+        let pathOnly = rawPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? rawPath
+        for segment in pathOnly.split(separator: "/", omittingEmptySubsequences: true) {
+            if segment == "." || segment == ".." { return true }
+            if let decoded = segment.removingPercentEncoding {
+                if decoded == "." || decoded == ".." || decoded.contains("/") || decoded.contains("\0") {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     func stream(_ path: String, from id: UUID) throws -> AsyncThrowingStream<Data, Error> {
@@ -93,21 +165,26 @@ private actor CoreOwner {
 
 private final class Session: NSObject, HelperService, @unchecked Sendable {
     private let id = UUID()
+    private let allowedUser: uid_t
     private let lock = NSLock()
     private var streams: [String: Task<Void, Never>] = [:]
     private var closed = false
     private weak var connection: NSXPCConnection?
 
-    init(_ connection: NSXPCConnection) { self.connection = connection }
+    init(_ connection: NSXPCConnection, allowedUser: uid_t) {
+        self.connection = connection
+        self.allowedUser = allowedUser
+    }
 
     func perform(_ request: Data, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        let uid = allowedUser
         Task {
             do {
                 guard !lock.withLock({ closed }), request.count < 36 * 1024 * 1024 else {
                     throw RuntimeFailure("服务连接已关闭或请求过大。")
                 }
                 let packet = try JSONDecoder().decode(HelperMessage.self, from: request)
-                let response = try await CoreOwner.shared.run(packet, from: id)
+                let response = try await CoreOwner.shared.run(packet, from: id, allowedUser: uid)
                 if lock.withLock({ closed }) { await CoreOwner.shared.stop(id) }
                 reply(response, nil)
             } catch { reply(nil, error.localizedDescription) }
@@ -156,7 +233,7 @@ private final class Delegate: NSObject, NSXPCListenerDelegate {
               SCDynamicStoreCopyConsoleUser(nil, &console, nil) != nil,
               allowedUser == console else { return false }
         connection.setCodeSigningRequirement("identifier \"dev.vergeglass.app\" and cdhash H\"\(clientHash)\"")
-        let session = Session(connection)
+        let session = Session(connection, allowedUser: allowedUser)
         connection.exportedInterface = NSXPCInterface(with: HelperService.self)
         connection.remoteObjectInterface = NSXPCInterface(with: HelperEvents.self)
         connection.exportedObject = session

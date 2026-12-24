@@ -65,9 +65,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func bringMainWindowToFront() {
         NSApp.activate(ignoringOtherApps: true)
-        if let mainWin = NSApp.windows.first(where: { $0.identifier?.rawValue == "main-window" || ($0.canBecomeMain && !($0 is NSPanel)) }) {
+        if let mainWin = NSApp.windows.first(where: { win in
+            guard !(win is NSPanel), win.canBecomeMain, win.contentView != nil else { return false }
+            let isMainID = win.identifier?.rawValue.hasPrefix("main") ?? true
+            return isMainID && (win.isVisible || win.isMiniaturized)
+        }) {
             if mainWin.isMiniaturized { mainWin.deminiaturize(nil) }
             mainWin.makeKeyAndOrderFront(nil)
+            store.setMainWindowVisible(true)
         } else {
             store.startup.windowRequest &+= 1
         }
@@ -103,6 +108,63 @@ struct VergeGlassApp: App {
                     appDelegate.bringMainWindowToFront()
                 }
                 .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandMenu("导航") {
+                Button("概览") {
+                    appDelegate.store.selectedDestination = .overview
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("代理节点") {
+                    appDelegate.store.selectedDestination = .proxies
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("订阅管理") {
+                    appDelegate.store.selectedDestination = .subscriptions
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
+                Button("应用流量") {
+                    appDelegate.store.selectedDestination = .apps
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut("4", modifiers: .command)
+
+                Button("实时连接") {
+                    appDelegate.store.selectedDestination = .connections
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut("5", modifiers: .command)
+
+                Button("分流规则") {
+                    appDelegate.store.selectedDestination = .rules
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut("6", modifiers: .command)
+
+                Button("内核日志") {
+                    appDelegate.store.selectedDestination = .logs
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut("7", modifiers: .command)
+
+                Button("关注监控") {
+                    appDelegate.store.selectedDestination = .watchlist
+                    appDelegate.bringMainWindowToFront()
+                }
+                .keyboardShortcut("8", modifiers: .command)
+
+                Divider()
+
+                Button("搜索当前页…") {
+                    appDelegate.bringMainWindowToFront()
+                    appDelegate.store.focusCurrentSearch()
+                }
+                .keyboardShortcut("f", modifiers: .command)
             }
             CommandMenu("代理控制") {
                 Button(appDelegate.store.isProxyConnected ? "断开代理接管" : "开启代理接管") {

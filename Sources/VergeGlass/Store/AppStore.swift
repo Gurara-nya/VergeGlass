@@ -27,6 +27,7 @@ public enum MenuBarStyle: String, CaseIterable, Identifiable, Codable, Sendable 
 public enum SidebarDestination: String, CaseIterable, Identifiable, Hashable, Sendable {
     case overview
     case proxies
+    case watchlist
     case subscriptions
     case apps
     case connections
@@ -40,6 +41,7 @@ public enum SidebarDestination: String, CaseIterable, Identifiable, Hashable, Se
         switch self {
         case .overview: return "概览"
         case .proxies: return "代理节点"
+        case .watchlist: return "关注监控"
         case .subscriptions: return "订阅管理"
         case .apps: return "应用流量"
         case .connections: return "实时连接"
@@ -53,6 +55,7 @@ public enum SidebarDestination: String, CaseIterable, Identifiable, Hashable, Se
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
         case .proxies: return "network"
+        case .watchlist: return "waveform.path.ecg"
         case .subscriptions: return "tray.full.fill"
         case .apps: return "square.grid.2x2"
         case .connections: return "point.topleft.down.to.point.bottomright.curvepath"
@@ -67,6 +70,7 @@ public enum SidebarDestination: String, CaseIterable, Identifiable, Hashable, Se
 @Observable
 public final class AppStore {
     let startup = StartupPreferences()
+    let nodeMonitor: NodeMonitor
     // MARK: - Persistent Preferences
 
     public private(set) var endpoint: CoreEndpoint
@@ -79,7 +83,11 @@ public final class AppStore {
     private(set) var helperInstalled = TUNInstaller.installed
     private(set) var operationError: String?
     private(set) var migrationSummary: String?
-    private(set) var ownedSystemPort: Int?
+    private(set) var ownedSystemPort: Int? {
+        didSet {
+            UserDefaults.standard.set(ownedSystemPort ?? 0, forKey: Keys.ownedSysPort)
+        }
+    }
     var canMigrate: Bool {
         FileManager.default.fileExists(atPath: ProfileManager.defaultClashVergeDirectory
             .appendingPathComponent("profiles.yaml").path)
@@ -180,9 +188,28 @@ public final class AppStore {
         didSet { rebuildGroups() }
     }
     public private(set) var orderedGroups: [ProxyItem] = []
+    public var selectedProxyGroupName: String?
     public var delayOverrides: [String: Int] = [:]
     public var testingProxies: Set<String> = []
     public var isTestingGroup: Bool = false
+    public var isConnectionsPaused: Bool = false
+    public var searchFocusTrigger: Int = 0
+
+    public func focusCurrentSearch() {
+        searchFocusTrigger &+= 1
+    }
+
+    public func dismissOperationError() {
+        operationError = nil
+    }
+
+    public func copyProxyEnvCommand() {
+        let port = coreConfig?.activePort ?? systemProxyStatus.port ?? 7897
+        let cmd = "export https_proxy=http://127.0.0.1:\(port) http_proxy=http://127.0.0.1:\(port) all_proxy=socks5://127.0.0.1:\(port)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        showToast("已复制终端代理环境变量（端口 \(port)）")
+    }
 
     public var profiles: [SubscriptionProfile] = []
     public var currentProfileUID: String?
@@ -255,6 +282,8 @@ public final class AppStore {
     @ObservationIgnored private var pendingLogs: [LogEntry] = []
     @ObservationIgnored private var logFlushTask: Task<Void, Never>?
     @ObservationIgnored private var pollingInterval: Duration?
+    @ObservationIgnored private var smoothedActivity: Double = 0
+    @ObservationIgnored private var trailingZeroSamples: Int = 60
 
     private enum Keys {
         static let endpoint = "vergeglass.endpoint"
@@ -269,12 +298,18 @@ public final class AppStore {
         static let showHiddenGroups = "vergeglass.showHiddenGroups"
         static let preferredTun = "vergeglass.preferredTun"
         static let preferredSysProxy = "vergeglass.preferredSysProxy"
+        static let ownedSysPort = "vergeglass.ownedSystemPort"
     }
 
-    public init(
+    public convenience init(
         customClient: (any ProxyCoreClient)? = nil,
         profileManager: ProfileManager? = nil
     ) {
+        self.init(customClient: customClient, profileManager: profileManager, nodeMonitor: NodeMonitor())
+    }
+
+    init(customClient: (any ProxyCoreClient)?, profileManager: ProfileManager?, nodeMonitor: NodeMonitor) {
+        self.nodeMonitor = nodeMonitor
         let savedEndpoint: CoreEndpoint
         if let data = UserDefaults.standard.data(forKey: Keys.endpoint),
            let decoded = try? JSONDecoder().decode(CoreEndpoint.self, from: data) {
@@ -307,7 +342,20 @@ public final class AppStore {
             ? .unixSocket(path: StandalonePaths.socket) : savedEndpoint)
         self.profileManager = profileManager ?? ProfileManager(baseDirectory: mode == .standalone
             ? StandalonePaths.data : ProfileManager.defaultClashVergeDirectory)
-        self.systemProxyStatus = systemProxyController.readStatus()
+        let initialProxyStatus = systemProxyController.readStatus()
+        self.systemProxyStatus = initialProxyStatus
+        let persistedOwnedPort = UserDefaults.standard.integer(forKey: Keys.ownedSysPort)
+        if persistedOwnedPort > 0,
+           initialProxyStatus.isEnabled,
+           initialProxyStatus.host == "127.0.0.1",
+           initialProxyStatus.port == persistedOwnedPort {
+            self.ownedSystemPort = persistedOwnedPort
+        } else {
+            self.ownedSystemPort = nil
+            if persistedOwnedPort > 0 {
+                UserDefaults.standard.set(0, forKey: Keys.ownedSysPort)
+            }
+        }
 
         let now = Date()
         self.trafficHistory = (0..<60).map { idx in
@@ -332,8 +380,11 @@ public final class AppStore {
 
     public var isSystemProxyEnabled: Bool {
         if standalone {
-            return systemProxyStatus.isEnabled && systemProxyStatus.host == "127.0.0.1"
-                && ownedSystemPort != nil && systemProxyStatus.port == ownedSystemPort
+            guard systemProxyStatus.isEnabled, systemProxyStatus.host == "127.0.0.1",
+                  let sysPort = systemProxyStatus.port else { return false }
+            if let ownedSystemPort, sysPort == ownedSystemPort { return true }
+            if let activePort = coreConfig?.activePort, sysPort == activePort, !otherTunActive { return true }
+            return false
         }
         return systemProxyStatus.isEnabled
     }
@@ -383,6 +434,9 @@ public final class AppStore {
             }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
+        if let selected = selectedProxyGroupName, !orderedGroups.contains(where: { $0.name == selected }) {
+            selectedProxyGroupName = nil
+        }
     }
 
     public var primaryGroup: ProxyItem? {
@@ -403,7 +457,7 @@ public final class AppStore {
                 var seen = Set<String>()
                 let nodes = (group.all ?? []).filter { name in
                     guard let item = proxies[name] else { return false }
-                    return !item.isGroup && !item.isBuiltInPolicy && seen.insert(name).inserted
+                    return item.canMonitor && seen.insert(name).inserted
                 }
                 if !nodes.isEmpty { selection = (group, nodes) }
             }
@@ -495,17 +549,36 @@ public final class AppStore {
 
     private func releaseSystemProxy() async {
         systemProxyStatus = systemProxyController.readStatus()
-        if isSystemProxyEnabled && ownedSystemPort != nil {
+        if isSystemProxyEnabled {
             _ = await performSystemProxyToggle(false, silent: true)
         }
         ownedSystemPort = nil
     }
 
     private func configureSession(_ session: EmbeddedRuntime.Session, tun: Bool) {
+        let previousOwnedPort = ownedSystemPort
         managedTun = tun
         routeCheckFailures = 0
         client = session.client
         coreConfig = session.config
+
+        // Keep macOS System Proxy synchronized if our managed core moved to a new port.
+        if standalone,
+           let newPort = session.config.activePort,
+           systemProxyStatus.isEnabled,
+           systemProxyStatus.host == "127.0.0.1",
+           let oldPort = previousOwnedPort ?? systemProxyStatus.port,
+           systemProxyStatus.port == oldPort {
+            ownedSystemPort = newPort
+            if oldPort != newPort {
+                Task { [weak self] in
+                    guard let self else { return }
+                    if let updated = try? await self.systemProxyController.setEnabled(true, host: "127.0.0.1", port: newPort) {
+                        self.systemProxyStatus = updated
+                    }
+                }
+            }
+        }
     }
 
     private func launchManaged(tun: Bool, source: Data? = nil, selections: [String: String]? = nil) async throws {
@@ -534,6 +607,9 @@ public final class AppStore {
         memoryInUse = 0
         sessionUpTotal = 0
         sessionDownTotal = 0
+        smoothedActivity = 0
+        trafficActivityLevel = 0
+        trailingZeroSamples = 60
         trafficHistory = (0..<60).map { TrafficSample(timestamp: Date().addingTimeInterval(Double($0 - 59)), up: 0, down: 0) }
         connectionState = .connecting
     }
@@ -562,14 +638,15 @@ public final class AppStore {
 
     public func restartBackend() {
         guard canChangeBackend else { return }
-        Task {
-            engineBusy = true
-            stopAllTasks()
-            if standalone { await runtime.stop() }
-            connectionState = .connecting
-            operationError = nil
-            engineBusy = false
-            start()
+        engineBusy = true
+        stopAllTasks()
+        Task { [weak self] in
+            guard let self else { return }
+            if self.standalone { await self.runtime.stop() }
+            self.connectionState = .connecting
+            self.operationError = nil
+            self.engineBusy = false
+            self.start()
         }
     }
 
@@ -667,7 +744,9 @@ public final class AppStore {
         Task {
             await inspectNetwork()
             guard standalone, canChangeBackend, !closing else { return }
-            if managedTun, let config = coreConfig, !(await runtime.checkRoutes(config)) {
+            if managedTun, await runtime.needsResolverRefresh() {
+                restartBackend()
+            } else if managedTun, let config = coreConfig, !(await runtime.checkRoutes(config)) {
                 restartBackend()
             } else if !connectionState.isConnected {
                 restartBackend()
@@ -698,6 +777,9 @@ public final class AppStore {
     }
 
     private func stopStreams() {
+        nodeMonitor.disconnect()
+        testingProxies.removeAll()
+        isTestingGroup = false
         trafficTask?.cancel()
         memoryTask?.cancel()
         connectionsTask?.cancel()
@@ -731,39 +813,60 @@ public final class AppStore {
                 coreConfig = config
                 proxies = groups
                 self.rules = rules ?? []
-                systemProxyStatus = systemProxyController.readStatus()
+                systemProxyStatus = await systemProxyController.readStatusAsync()
+                try Task.checkCancellation()
                 connectionState = .connected(version: version.version)
                 startStreams()
 
+                var healthTick = 0
                 while !Task.isCancelled && connectionState.isConnected {
-                    try await Task.sleep(for: .seconds(5), tolerance: .milliseconds(250))
-                    guard connectionState.isConnected else { break }
+                    for _ in 0..<5 {
+                        try await Task.sleep(for: .seconds(1), tolerance: .milliseconds(150))
+                        if !connectionState.isConnected {
+                            throw RuntimeFailure("连接流已断开，正在自动恢复…")
+                        }
+                    }
+                    healthTick &+= 1
                     let freshConfig = try await client.fetchConfig()
                     try Task.checkCancellation()
                     if standalone {
                         if managedTun && !EmbeddedRuntime.workingTunnel(freshConfig) {
                             throw RuntimeFailure("TUN 设备已失效，正在重启内核。")
                         }
-                        if managedTun {
+                        if managedTun, canChangeBackend, await runtime.needsResolverRefresh() {
+                            try Task.checkCancellation()
+                            guard standalone, managedTun, canChangeBackend else { continue }
+                            showToast("网络 DNS 已变化，正在更新直连解析")
+                            restartBackend()
+                            return
+                        }
+                        if managedTun && (routeCheckFailures > 0 || healthTick.isMultiple(of: 3)) {
                             let ok = await runtime.checkRoutes(freshConfig)
                             routeCheckFailures = ok ? 0 : routeCheckFailures + 1
                             if routeCheckFailures >= 2 {
                                 throw RuntimeFailure("路由已失效，正在恢复内置 TUN。")
                             }
                         }
-                        let conflict = await EmbeddedRuntime.otherTun()
-                        try Task.checkCancellation()
-                        otherTunActive = conflict
-                        if conflict && managedTun {
-                            managedTun = false
-                            operationError = "检测到 Clash Verge 接管，已撤回内置 TUN。"
-                            throw RuntimeFailure("已避免双重接管。")
+                        if healthTick.isMultiple(of: 3) {
+                            let conflict = await EmbeddedRuntime.otherTun()
+                            try Task.checkCancellation()
+                            if otherTunActive != conflict { otherTunActive = conflict }
+                            if conflict && managedTun {
+                                managedTun = false
+                                operationError = "检测到 Clash Verge 接管，已撤回内置 TUN。"
+                                throw RuntimeFailure("已避免双重接管。")
+                            }
                         }
                     }
                     if coreConfig != freshConfig { coreConfig = freshConfig }
-                    let status = systemProxyController.readStatus()
+                    let status = await systemProxyController.readStatusAsync()
                     if systemProxyStatus != status { systemProxyStatus = status }
-                    if mainWindowVisible || menuPanelVisible || showFloatingHUD {
+
+                    let needsFastProxySync = menuPanelVisible
+                        || (mainWindowVisible && (selectedDestination == .proxies || selectedDestination == .overview))
+                    let needsSlowProxySync = (mainWindowVisible || showFloatingHUD ||
+                        (nodeMonitor.enabled && !nodeMonitor.followed.isEmpty)) && healthTick.isMultiple(of: 4)
+                    if needsFastProxySync || needsSlowProxySync {
                         let freshProxies = try await client.fetchProxies()
                         try Task.checkCancellation()
                         if proxies != freshProxies { proxies = freshProxies }
@@ -775,16 +878,23 @@ public final class AppStore {
                 stopStreams()
                 if standalone { await runtime.stop() }
                 if Task.isCancelled { return }
-                self.currentUpSpeed = 0
-                self.currentDownSpeed = 0
+                if self.currentUpSpeed != 0 { self.currentUpSpeed = 0 }
+                if self.currentDownSpeed != 0 { self.currentDownSpeed = 0 }
                 self.connectionState = .disconnected(reason: error.localizedDescription)
-                try? await Task.sleep(for: .seconds(2.5))
+                try? await Task.sleep(for: .seconds(2.0))
             }
         }
     }
 
     private func startStreams() {
         stopStreams()
+
+        nodeMonitor.connect { [weak self] names in
+            guard let self, self.connectionState.isConnected, !self.closing, !self.engineBusy,
+                  self.activatingProfileUID == nil, !self.migrationBusy else { return }
+            let targets = names.filter { self.proxies[$0]?.canMonitor == true }
+            await self.runDelayChecks(targets, source: .scheduled)
+        }
 
         sampler = ConnectionSampler()
         trafficTask = Task { [weak self] in
@@ -904,41 +1014,55 @@ public final class AppStore {
     // MARK: - Data Ingestion
 
     private func ingestTraffic(_ payload: TrafficPayload) {
-        currentUpSpeed = payload.up
-        currentDownSpeed = payload.down
-        peakUpSpeed = max(peakUpSpeed, payload.up)
-        peakDownSpeed = max(peakDownSpeed, payload.down)
-        if let upTotal = payload.upTotal { sessionUpTotal = upTotal }
-        if let downTotal = payload.downTotal { sessionDownTotal = downTotal }
+        if currentUpSpeed != payload.up { currentUpSpeed = payload.up }
+        if currentDownSpeed != payload.down { currentDownSpeed = payload.down }
+        if payload.up > peakUpSpeed { peakUpSpeed = payload.up }
+        if payload.down > peakDownSpeed { peakDownSpeed = payload.down }
+        if let upTotal = payload.upTotal, upTotal != sessionUpTotal { sessionUpTotal = upTotal }
+        if let downTotal = payload.downTotal, downTotal != sessionDownTotal { sessionDownTotal = downTotal }
 
-        let sample = TrafficSample(
-            timestamp: Date(),
-            up: payload.up,
-            down: payload.down,
-            upTotal: payload.upTotal,
-            downTotal: payload.downTotal
-        )
-        trafficHistory.append(sample)
-        if trafficHistory.count > 60 {
-            trafficHistory.removeFirst(trafficHistory.count - 60)
+        let isZero = payload.up == 0 && payload.down == 0
+        let sparklineVisible = mainWindowVisible || menuPanelVisible || showFloatingHUD || menuBarStyle == .sparklineAndSpeed
+        if sparklineVisible || !isZero || trailingZeroSamples < 60 {
+            let sample = TrafficSample(
+                timestamp: Date(),
+                up: payload.up,
+                down: payload.down,
+                upTotal: payload.upTotal,
+                downTotal: payload.downTotal
+            )
+            trafficHistory.append(sample)
+            if trafficHistory.count > 60 {
+                trafficHistory.removeFirst(trafficHistory.count - 60)
+            }
+            trailingZeroSamples = isZero ? min(60, trailingZeroSamples + 1) : 0
         }
 
         let combinedBytes = Double(max(payload.down + payload.up, 0))
         let rawActivity = combinedBytes < 512 ? 0.0 : min(max(log10(combinedBytes / 512.0) / 4.3, 0.0), 1.0)
-        trafficActivityLevel = trafficActivityLevel * 0.65 + rawActivity * 0.35
+        smoothedActivity = smoothedActivity * 0.65 + rawActivity * 0.35
+        let quantized = smoothedActivity < 0.03 ? 0.0 : (smoothedActivity * 20).rounded() / 20
+        if abs(trafficActivityLevel - quantized) >= 0.04 {
+            trafficActivityLevel = quantized
+        }
     }
 
-    private func refreshConnections() async {
+    private func refreshConnections(force: Bool = false) async {
         let activeSampler = sampler
         guard let snapshot = try? await client.fetchConnections(),
               !Task.isCancelled, activeSampler === sampler else { return }
         let report = await activeSampler.sample(snapshot.connections ?? [])
         guard !Task.isCancelled, activeSampler === sampler else { return }
-        sessionUpTotal = max(sessionUpTotal, snapshot.uploadTotal)
-        sessionDownTotal = max(sessionDownTotal, snapshot.downloadTotal)
-        if let mem = snapshot.memory, mem > 0 { memoryInUse = mem }
-        liveConnections = report.connections
-        appTrafficSummaries = report.apps
+        if snapshot.uploadTotal > sessionUpTotal { sessionUpTotal = snapshot.uploadTotal }
+        if snapshot.downloadTotal > sessionDownTotal { sessionDownTotal = snapshot.downloadTotal }
+        if let mem = snapshot.memory, mem > 0, mem != memoryInUse { memoryInUse = mem }
+        guard force || !isConnectionsPaused else { return }
+        if !(liveConnections.isEmpty && report.connections.isEmpty) {
+            liveConnections = report.connections
+        }
+        if !(appTrafficSummaries.isEmpty && report.apps.isEmpty) {
+            appTrafficSummaries = report.apps
+        }
     }
 
     // MARK: - Connection Master Switch, TUN & System Proxy Actions
@@ -949,8 +1073,8 @@ public final class AppStore {
         defer { isTogglingMaster = false }
 
         if enabled {
-            let wantTun = standalone || preferredTunOnConnect || !preferredSystemProxyOnConnect
-            let wantSys = !standalone && preferredSystemProxyOnConnect
+            let wantTun = preferredTunOnConnect || !preferredSystemProxyOnConnect
+            let wantSys = preferredSystemProxyOnConnect
             var activated: [String] = []
 
             if wantTun {
@@ -1016,6 +1140,13 @@ public final class AppStore {
                     throw error
                 }
                 UserDefaults.standard.set(enabled, forKey: Keys.restoreTun)
+                if !silent {
+                    if enabled {
+                        preferredTunOnConnect = true
+                    } else if isSystemProxyEnabled {
+                        preferredTunOnConnect = false
+                    }
+                }
                 operationError = nil
                 start()
                 if !silent { showToast(enabled ? "内置 TUN 已接管" : "已关闭内置 TUN") }
@@ -1046,10 +1177,12 @@ public final class AppStore {
 
             try await client.patchConfig(patch)
             coreConfig = try await client.fetchConfig()
-            if enabled {
-                preferredTunOnConnect = true
-            }
             if !silent {
+                if enabled {
+                    preferredTunOnConnect = true
+                } else if isSystemProxyEnabled {
+                    preferredTunOnConnect = false
+                }
                 let dev = coreConfig?.tun?.device ?? "utun"
                 showToast(enabled ? "已开启 TUN 模式（\(dev)）" : "已关闭 TUN 模式")
             }
@@ -1077,15 +1210,21 @@ public final class AppStore {
                 showToast("其他程序正在接管网络，未修改系统代理")
                 return false
             }
-            if !enabled && ownedSystemPort == nil { return true }
+            if !enabled && !isSystemProxyEnabled {
+                ownedSystemPort = nil
+                return true
+            }
         }
         do {
             systemProxyStatus = try await systemProxyController.setEnabled(enabled, host: "127.0.0.1", port: port)
             if standalone { ownedSystemPort = enabled ? port : nil }
-            if enabled && !standalone {
-                preferredSystemProxyOnConnect = true
-            }
             if !silent {
+                if enabled {
+                    preferredSystemProxyOnConnect = true
+                    if !isTunEnabled { preferredTunOnConnect = false }
+                } else if isTunEnabled {
+                    preferredSystemProxyOnConnect = false
+                }
                 showToast(enabled ? "已开启系统代理（127.0.0.1:\(port)）" : "已关闭系统代理")
             }
             return true
@@ -1104,6 +1243,7 @@ public final class AppStore {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60), tolerance: .seconds(10)) }
                 catch { return }
+                await self?.nodeMonitor.expireHistory()
                 await self?.updateDueSubscriptions()
             }
         }
@@ -1125,9 +1265,18 @@ public final class AppStore {
 
 
     public func reloadProfilesList() async {
-        let snapshot = await profileManager.loadProfiles()
+        let manager = profileManager
+        let snapshot = await manager.loadProfiles()
+        guard manager === profileManager, !Task.isCancelled else { return }
+        let context = NodeScope(standalone: standalone, endpoint: endpoint, profile: snapshot.currentUID)
+        if nodeMonitor.scope != context {
+            testingProxies.removeAll()
+            delayOverrides.removeAll()
+            isTestingGroup = false
+        }
         self.currentProfileUID = snapshot.currentUID
         self.profiles = snapshot.profiles
+        await nodeMonitor.use(context)
     }
 
     public func importRemoteProfile(
@@ -1335,14 +1484,18 @@ public final class AppStore {
     // MARK: - Core & Proxy Actions
 
     public func refreshAll() async {
-        systemProxyStatus = systemProxyController.readStatus()
+        systemProxyStatus = await systemProxyController.readStatusAsync()
         do {
             async let cfg = client.fetchConfig()
             async let prx = client.fetchProxies()
             async let rls = client.fetchRules()
-            async let conns: Void = refreshConnections()
+            async let conns: Void = refreshConnections(force: true)
             coreConfig = try await cfg
-            proxies = try await prx
+            let freshProxies = try await prx
+            for (name, item) in freshProxies where item.latestDelay != nil {
+                delayOverrides.removeValue(forKey: name)
+            }
+            proxies = freshProxies
             rules = (try? await rls) ?? rules
             await conns
         } catch {
@@ -1377,12 +1530,13 @@ public final class AppStore {
             try await client.patchConfig(ConfigPatch(ipv6: enabled))
             coreConfig = try await client.fetchConfig()
             await saveRuntimePreferences()
+            showToast(enabled ? "已开启 IPv6（需节点支持 IPv6 出站）" : "已关闭 IPv6")
         } catch {
             showToast("更新 IPv6 失败：\(error.localizedDescription)")
         }
     }
 
-    public func selectProxy(group: String, proxy: String) async {
+    public func selectProxy(group: String, proxy: String, silent: Bool = false) async {
         do {
             try await client.selectProxy(group: group, proxy: proxy)
             proxies = try await client.fetchProxies()
@@ -1391,27 +1545,14 @@ public final class AppStore {
                 choices[group] = proxy
                 try await profileManager.saveSelections(choices, for: uid)
             }
-            showToast("\(group) → \(proxy)")
+            if !silent { showToast("\(group) → \(proxy)") }
         } catch {
             showToast("切换节点失败：\(error.localizedDescription)")
         }
     }
 
     public func testDelay(for proxyName: String) async {
-        guard !testingProxies.contains(proxyName) else { return }
-        testingProxies.insert(proxyName)
-        defer { testingProxies.remove(proxyName) }
-
-        do {
-            let delay = try await client.measureDelay(
-                proxy: proxyName,
-                testURL: delayTestURL,
-                timeoutMs: delayTimeoutMs
-            )
-            delayOverrides[proxyName] = delay > 0 ? delay : -1
-        } catch {
-            delayOverrides[proxyName] = -1
-        }
+        await runDelayChecks([proxyName], source: .manual)
     }
 
     func testQuickNodeDelays() async {
@@ -1419,67 +1560,119 @@ public final class AppStore {
         await measureDelays(selection.nodes, groupName: selection.group.name)
     }
 
+    func testFollowedNodes() async {
+        let names = nodeMonitor.followed.filter { proxies[$0]?.canMonitor == true }.sorted()
+        await measureDelays(names, groupName: "已关注节点")
+    }
+
     public func testGroupDelays(group: ProxyItem) async {
-        let candidates = (group.all ?? []).filter { name in
-            guard let item = proxies[name] else { return true }
-            return !item.isBuiltInPolicy
-        }
+        let candidates = (group.all ?? []).filter { proxies[$0]?.isBuiltInPolicy != true }
         await measureDelays(candidates, groupName: group.name)
     }
 
     private func measureDelays(_ names: [String], groupName: String) async {
-        guard !isTestingGroup else { return }
-        var seen: Set<String> = []
-        let candidates = names.filter { !testingProxies.contains($0) && seen.insert($0).inserted }
-        guard !candidates.isEmpty else { return }
-
+        guard !isTestingGroup, connectionState.isConnected else { return }
+        let session = nodeMonitor.session
         isTestingGroup = true
-        defer { isTestingGroup = false }
+        let count = await runDelayChecks(names, source: .manual)
+        guard session == nodeMonitor.session else { return }
+        isTestingGroup = false
+        if count > 0 { showToast("已完成 \(groupName) 测速（\(count) 个节点）") }
+    }
 
+    /// Automatic checks share the in-flight set with every manual entry point.
+    /// Nothing in this path selects a proxy, changes a mode or touches a subscription.
+    @discardableResult
+    private func runDelayChecks(_ names: [String], source: NodeSample.Source) async -> Int {
+        guard connectionState.isConnected, !closing, !Task.isCancelled else { return 0 }
+        var seen = Set<String>()
+        let candidates = names.filter { !testingProxies.contains($0) && seen.insert($0).inserted }
+        guard !candidates.isEmpty else { return 0 }
+        let session = nodeMonitor.session
         let url = delayTestURL
         let timeout = delayTimeoutMs
         let activeClient = client
-
-        testingProxies.formUnion(candidates)
-
-        await withTaskGroup(of: (String, Int).self) { taskGroup in
-            var iterator = candidates.makeIterator()
-            let maxConcurrent = 6
-
-            let measure: @Sendable (String) async -> (String, Int) = { name in
-                do {
-                    let ms = try await activeClient.measureDelay(proxy: name, testURL: url, timeoutMs: timeout)
-                    return (name, ms > 0 ? ms : -1)
-                } catch {
-                    return (name, -1)
-                }
-            }
-            for _ in 0..<maxConcurrent {
-                guard let next = iterator.next() else { break }
-                taskGroup.addTask { await measure(next) }
-            }
-            for await (name, ms) in taskGroup {
-                delayOverrides[name] = ms
-                testingProxies.remove(name)
-                if let next = iterator.next() {
-                    taskGroup.addTask { await measure(next) }
-                }
+        var outstanding = Set(candidates)
+        testingProxies.formUnion(outstanding)
+        defer {
+            if nodeMonitor.session == session && !outstanding.isEmpty { testingProxies.subtract(outstanding) }
+        }
+        let measure: @Sendable (String) async -> (String, NodeSample?) = { name in
+            do {
+                let value = try await activeClient.measureDelay(proxy: name, testURL: url, timeoutMs: timeout)
+                return (name, NodeSample(delay: value, source: source))
+            } catch is CancellationError {
+                return (name, nil)
+            } catch CoreClientError.cancelled, CoreClientError.socketNotFound, CoreClientError.connectionFailed {
+                return (name, nil)
+            } catch let error as URLError where error.code != .timedOut {
+                return (name, nil)
+            } catch {
+                return (name, NodeSample(delay: -1, source: source))
             }
         }
+        var completed = 0
+        await withTaskGroup(of: (String, NodeSample?).self) { tasks in
+            var iterator = candidates.makeIterator()
+            @MainActor func nextCandidate() -> String? {
+                while let next = iterator.next() {
+                    if source == .manual || nodeMonitor.followed.contains(next) { return next }
+                }
+                return nil
+            }
+            for _ in 0..<(source == .manual ? 6 : 4) {
+                guard let next = nextCandidate() else { break }
+                tasks.addTask { await measure(next) }
+            }
+            var pending: [(String, NodeSample)] = []
+            var lastFlush = ContinuousClock.now
+            for await (name, sample) in tasks {
+                guard !Task.isCancelled, session == nodeMonitor.session, connectionState.isConnected else {
+                    tasks.cancelAll()
+                    return
+                }
+                if let sample, source == .manual || (nodeMonitor.followed.contains(name) && proxies[name]?.canMonitor == true) {
+                    pending.append((name, sample))
+                }
+                if let next = nextCandidate() { tasks.addTask { await measure(next) } }
+                if !pending.isEmpty && ContinuousClock.now - lastFlush >= .milliseconds(85) {
+                    completed += pending.count
+                    await commitDelays(pending, session: session)
+                    outstanding.subtract(pending.map(\.0))
+                    pending.removeAll(keepingCapacity: true)
+                    lastFlush = .now
+                }
+            }
+            if !pending.isEmpty {
+                completed += pending.count
+                await commitDelays(pending, session: session)
+                outstanding.subtract(pending.map(\.0))
+            }
+        }
+        return completed
+    }
 
-        showToast("已完成 \(groupName) 测速（\(candidates.count) 个节点）")
+    private func commitDelays(_ batch: [(String, NodeSample)], session: UInt64) async {
+        guard !Task.isCancelled, session == nodeMonitor.session, connectionState.isConnected else { return }
+        var values = delayOverrides
+        for (name, sample) in batch { values[name] = sample.delay ?? -1 }
+        delayOverrides = values
+        await nodeMonitor.record(batch.filter { proxies[$0.0]?.canMonitor == true }, session: session)
+        if session == nodeMonitor.session { testingProxies.subtract(batch.map(\.0)) }
     }
 
     public func autoSelectFastest(in group: ProxyItem) async {
-        guard group.canManuallySelect else { return }
+        guard group.canManuallySelect, !isTestingGroup, testingProxies.isDisjoint(with: group.all ?? []) else { return }
+        let session = nodeMonitor.session
         await testGroupDelays(group: group)
+        guard !Task.isCancelled, session == nodeMonitor.session, connectionState.isConnected else { return }
         let candidates = (group.all ?? []).compactMap { name -> (String, Int)? in
             guard let item = proxies[name], !item.isBuiltInPolicy else { return nil }
             guard let ms = effectiveDelay(for: name), ms > 0 else { return nil }
             return (name, ms)
         }
         if let best = candidates.min(by: { $0.1 < $1.1 }) {
-            await selectProxy(group: group.name, proxy: best.0)
+            await selectProxy(group: group.name, proxy: best.0, silent: true)
             showToast("已优选最快节点：\(best.0)（\(best.1) ms）")
         } else {
             showToast("没有可用的测速结果")
@@ -1493,6 +1686,17 @@ public final class AppStore {
         } catch {
             showToast("断开连接失败：\(error.localizedDescription)")
         }
+    }
+
+    public func closeConnections(ids: [String]) async {
+        guard !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        for id in idSet {
+            try? await client.closeConnection(id: id)
+        }
+        liveConnections.removeAll { idSet.contains($0.id) }
+        await refreshConnections(force: true)
+        showToast("已断开 \(idSet.count) 条匹配连接")
     }
 
     public func closeConnections(for app: AppTrafficSummary) async {

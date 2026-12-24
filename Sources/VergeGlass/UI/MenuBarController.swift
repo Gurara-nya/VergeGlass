@@ -10,7 +10,7 @@ private final class PassThroughHostingView<Content: View>: NSHostingView<Content
     }
 }
 
-// MARK: - Floating Liquid Glass Menu Bar Panel
+// MARK: - Floating Menu Bar Panel
 
 private final class GlassMenuPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -78,7 +78,6 @@ final class MenuBarController: NSObject {
             statusItem.isVisible = false
             return
         }
-        // Reserve a stable width so changes of speed or unit never move adjacent items.
         statusItem.length = style.statusWidth
         if !statusItem.isVisible { statusItem.isVisible = true }
         statusItem.button?.setAccessibilityLabel(style.showsSpeed ? "VergeGlass 网速监控" : "VergeGlass")
@@ -114,9 +113,10 @@ final class MenuBarController: NSObject {
         let screenFrame = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let top = min(buttonRect.minY - 2, screenFrame.maxY)
-        // Limit the viewport, not the data. The complete selector stays scrollable.
-        let rows = min(7, max(2, store.quickNodeSelection?.nodes.count ?? 0))
-        let idealHeight = 368 + QuickNodeTray.headerAndInsets + CGFloat(rows) * QuickNodeTray.rowStride
+        let totalNodes = store.quickNodeSelection?.nodes.count ?? 0
+        let rows = min(7, max(2, totalNodes))
+        let searchExtra: CGFloat = totalNodes > 8 ? QuickNodeTray.searchBarHeight : 0
+        let idealHeight = 360 + QuickNodeTray.headerAndInsets + searchExtra + CGFloat(rows) * QuickNodeTray.rowStride
         let panelSize = NSSize(width: 408, height: min(idealHeight, top - screenFrame.minY - 6))
         presentation.panelSize = panelSize
         let panel: GlassMenuPanel
@@ -136,7 +136,7 @@ final class MenuBarController: NSObject {
             p.level = .statusBar
             p.backgroundColor = .clear
             p.isOpaque = false
-            p.hasShadow = false // SwiftUI glass layer renders crisp spring-scaled shadow
+            p.hasShadow = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
             p.isMovable = false
 
@@ -175,7 +175,7 @@ final class MenuBarController: NSObject {
         removeDismissMonitors()
         store.setMenuPanelVisible(false)
         guard presentation.isPresented || (panel?.isVisible == true) else { return }
-        withAnimation(.easeOut(duration: 0.15)) {
+        withAnimation(.easeOut(duration: 0.14)) {
             presentation.isPresented = false
         }
 
@@ -187,7 +187,7 @@ final class MenuBarController: NSObject {
             self.hideWorkItem = nil
         }
         hideWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.17, execute: work)
     }
 
     private func installDismissMonitors() {
@@ -269,6 +269,14 @@ final class MenuBarController: NSObject {
 
         menu.addItem(.separator())
 
+        let copyEnvItem = NSMenuItem(
+            title: "复制终端代理命令",
+            action: #selector(copyProxyEnvFromMenu),
+            keyEquivalent: ""
+        )
+        copyEnvItem.target = self
+        menu.addItem(copyEnvItem)
+
         let monitorItem = NSMenuItem(
             title: store.showsMenuBarSpeed ? "隐藏网速监控" : "显示网速监控",
             action: #selector(toggleMonitoringFromMenu),
@@ -325,6 +333,10 @@ final class MenuBarController: NSObject {
         Task { await store.setMode(mode) }
     }
 
+    @objc private func copyProxyEnvFromMenu() {
+        store.copyProxyEnvCommand()
+    }
+
     @objc private func toggleMonitoringFromMenu() {
         store.showsMenuBarSpeed.toggle()
     }
@@ -342,7 +354,7 @@ final class MenuBarController: NSObject {
     }
 }
 
-// MARK: - Menu Bar Live Status View (Renders inside macOS Menu Bar)
+// MARK: - Menu Bar Live Status View
 
 extension MenuBarStyle {
     var statusWidth: CGFloat {
@@ -385,7 +397,7 @@ struct MenuBarStatusItemView: View {
                     .fill(statusColor)
                     .frame(width: 4, height: 4)
                 Text(verbatim: "↓\(ByteFormat.miniSpeed(store.currentDownSpeed)) ↑\(ByteFormat.miniSpeed(store.currentUpSpeed))")
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.83)
 
@@ -414,10 +426,10 @@ struct MenuBarStatusItemView: View {
     private var dualStackSpeeds: some View {
         VStack(alignment: .trailing, spacing: -1.5) {
             Text(verbatim: "↑ \(ByteFormat.compactSpeed(store.currentUpSpeed))")
-                .font(.system(size: 9.2, weight: .medium, design: .rounded).monospacedDigit())
+                .font(.system(size: 9.2, weight: .medium).monospacedDigit())
                 .foregroundStyle(.primary.opacity(0.82))
             Text(verbatim: "↓ \(ByteFormat.compactSpeed(store.currentDownSpeed))")
-                .font(.system(size: 9.2, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: 9.2, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.primary)
         }
         .lineLimit(1)
@@ -425,7 +437,7 @@ struct MenuBarStatusItemView: View {
     }
 }
 
-// MARK: - Liquid Glass Menu Bar Control Center Popover
+// MARK: - Clean Menu Bar Control Center Popover
 
 private struct MenuBarPopoverView: View {
     @Bindable var store: AppStore
@@ -433,19 +445,19 @@ private struct MenuBarPopoverView: View {
     let onDismiss: () -> Void
 
     @ReducedMotion private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 23, style: .continuous)
+        let dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let size = presentation.panelSize
         VStack(spacing: 0) {
             VStack(spacing: 10) {
-                // Top bar
                 HStack {
                     HStack(spacing: 7) {
                         Image(systemName: "network")
-                            .font(.subheadline.weight(.bold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
-                            .symbolEffect(.bounce, value: presentation.isPresented)
                         Text("VergeGlass")
                             .font(.headline)
                     }
@@ -466,24 +478,21 @@ private struct MenuBarPopoverView: View {
                     )
                 }
 
-                // Master Switch + TUN + System Proxy Quick Toggle Strip
                 ProxyControlDeck(store: store, compact: true)
 
-                // Sliding Liquid Glass Mode Switcher
                 ModeSwitcherBar(currentMode: store.currentMode, compact: true) { mode in
                     Task { await store.setMode(mode) }
                 }
 
-                // Live speed card + Fluid Catmull-Rom Sparkline
-                VStack(spacing: 10) {
+                VStack(spacing: 9) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("下行")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             Text(ByteFormat.speed(store.currentDownSpeed))
-                                .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.cyan)
+                                .font(.system(size: 16, weight: .bold).monospacedDigit())
+                                .foregroundStyle(AppPalette.download)
                         }
 
                         Spacer()
@@ -493,13 +502,13 @@ private struct MenuBarPopoverView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             Text(ByteFormat.speed(store.currentUpSpeed))
-                                .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.indigo)
+                                .font(.system(size: 16, weight: .bold).monospacedDigit())
+                                .foregroundStyle(AppPalette.upload)
                         }
                     }
 
                     MiniTrafficSparkline(samples: store.trafficHistory)
-                        .frame(height: 46)
+                        .frame(height: 42)
 
                     HStack {
                         Text("总 ↓ \(ByteFormat.bytes(store.sessionDownTotal))")
@@ -511,16 +520,15 @@ private struct MenuBarPopoverView: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                 }
-                .padding(12)
-                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(11)
+                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 if presentation.isPresented {
-                    QuickNodeTray(store: store, onClose: onDismiss)
+                    QuickNodeTray(store: store, allowsSearch: true, onClose: onDismiss)
                         .padding(.horizontal, -10)
                         .transition(QuickNodeTray.transition(opensUp: false))
                 }
 
-                // Bottom quick action bar
                 HStack(spacing: 8) {
                     Button {
                         onDismiss()
@@ -529,18 +537,15 @@ private struct MenuBarPopoverView: View {
                         Label("打开主界面", systemImage: "macwindow")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
 
                     Button {
-                        withAnimation(Motion.bouncy) {
-                            store.showFloatingHUD.toggle()
-                        }
+                        store.showFloatingHUD.toggle()
                     } label: {
                         Image(systemName: store.showFloatingHUD ? "pip.fill" : "pip")
-                            .symbolEffect(.bounce, value: store.showFloatingHUD)
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .help("切换桌面悬浮网速胶囊")
 
                     Button {
@@ -548,17 +553,23 @@ private struct MenuBarPopoverView: View {
                     } label: {
                         Image(systemName: "power")
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .help("退出 VergeGlass")
                 }
             }
             .padding(14)
             .frame(width: size.width - 20, height: presentation.isPresented ? size.height - 20 : min(340, size.height - 20), alignment: .top)
+            .background(.regularMaterial, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
+                    lineWidth: 1
+                )
+            }
             .clipShape(shape)
-            .glassEffect(.regular, in: shape)
-            .shadow(color: .black.opacity(0.22), radius: 22, y: 10)
-            .scaleEffect(presentation.isPresented || reduceMotion ? 1.0 : 0.98, anchor: .top)
-            .offset(y: presentation.isPresented || reduceMotion ? 0 : -6)
+            .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+            .scaleEffect(presentation.isPresented || reduceMotion ? 1.0 : 0.985, anchor: .top)
+            .offset(y: presentation.isPresented || reduceMotion ? 0 : -5)
             .opacity(presentation.isPresented ? 1.0 : 0.0)
 
             Spacer(minLength: 0)

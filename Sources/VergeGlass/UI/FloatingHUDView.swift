@@ -5,12 +5,11 @@ struct FloatingHUDView: View {
     let store: AppStore
     let presentation: HUDPresentation
     @ReducedMotion private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let layout = presentation.layout
         let viewport = presentation.viewport
-        // Animate in a stable coordinate space. AppKit can grow or trim the viewport
-        // without moving the visible header or restarting the spring.
         surface(layout)
             .scaleEffect(presentation.visible || reduceMotion ? 1 : 0.97)
             .opacity(presentation.visible ? 1 : 0)
@@ -23,13 +22,14 @@ struct FloatingHUDView: View {
     }
 
     private func surface(_ layout: HUDLayout) -> some View {
+        let dark = scheme == .dark
         let size = layout.frame.size
         let tab = layout.mode == .tab
         let alignment: Alignment = layout.opensUp ? .bottom : .top
         let direction: CGFloat = layout.opensUp ? -1 : 1
         let header = HUDLayout.headerHeight
         let controls = HUDLayout.controlsHeight
-        let radius: CGFloat = tab ? 8 : (layout.mode == .compact ? 25 : 23)
+        let radius: CGFloat = tab ? 8 : (layout.mode == .compact ? 25 : 19)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return Color.clear
             .frame(width: size.width, height: size.height)
@@ -39,14 +39,14 @@ struct FloatingHUDView: View {
                         HUDMeters(store: store, expanded: layout.mode.expanded)
                             .overlay { HUDDragRegion(presentation: presentation) }
                             .help("拖动网速区移动胶囊，靠近屏幕边缘松开以吸附")
-                        Divider().frame(height: 26).opacity(0.5)
+                        Divider().frame(height: 24).opacity(0.45)
                         HUDNodePicker(store: store, isOpen: layout.mode == .nodes) {
                             presentation.controller?.toggleNodes()
                         }
                     }
                     .padding(.horizontal, 14)
                     .frame(width: size.width, height: header)
-                    .transition(.opacity.combined(with: .scale(scale: 0.93)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
                 }
             }
             .overlay(alignment: alignment) {
@@ -56,19 +56,20 @@ struct FloatingHUDView: View {
                         .padding(layout.opensUp ? .top : .bottom, 7)
                         .frame(width: size.width, height: controls)
                         .offset(y: direction * header)
-                        .transition(.opacity.combined(with: .offset(y: -direction * 10)))
+                        .transition(.opacity.combined(with: .offset(y: -direction * 8)))
                 }
             }
             .overlay(alignment: alignment) {
                 if layout.mode == .nodes {
                     QuickNodeTray(
                         store: store,
+                        allowsSearch: false,
                         onClose: { presentation.controller?.closeNodes() },
                         onCountChange: { presentation.controller?.refreshTraySize() }
                     )
-                        .frame(width: size.width, height: max(0, size.height - header - controls))
-                        .offset(y: direction * (header + controls))
-                        .transition(QuickNodeTray.transition(opensUp: layout.opensUp))
+                    .frame(width: size.width, height: max(0, size.height - header - controls))
+                    .offset(y: direction * (header + controls))
+                    .transition(QuickNodeTray.transition(opensUp: layout.opensUp))
                 }
             }
             .overlay {
@@ -80,17 +81,16 @@ struct FloatingHUDView: View {
                         .transition(.opacity)
                 }
             }
+            .background(.regularMaterial, in: shape)
             .clipShape(shape)
-            .glassEffect(.regular, in: shape)
             .overlay {
                 shape.strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.03), .cyan.opacity(0.12)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: 0.7
+                    dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                    lineWidth: 1
                 )
                 .allowsHitTesting(false)
             }
-            .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+            .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
     }
 }
 
@@ -117,23 +117,20 @@ private struct HUDEdgeIndicator: View {
         stack {
             Circle()
                 .fill(info.tint)
-                .frame(width: 7, height: 7)
-                .shadow(color: info.tint.opacity(0.4), radius: 2)
+                .frame(width: 6.5, height: 6.5)
             Capsule()
-                .fill(.primary.opacity(0.22))
+                .fill(.primary.opacity(0.20))
                 .frame(width: vertical ? 8 : 1, height: vertical ? 1 : 8)
             if testing {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(Color.accentColor)
                     .frame(width: vertical ? 10 : 20, height: vertical ? 20 : 10)
             } else {
                 LatencyBars(status: latency, vertical: vertical, compact: false)
             }
         }
         .fixedSize()
-        .animation(Motion.page, value: latency.text)
-        .animation(Motion.page, value: info.description)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("展开悬浮胶囊")
         .accessibilityValue("\(info.description)，\(latency.text)")
@@ -147,14 +144,14 @@ private struct HUDMeters: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            LivePulseDot(state: store.connectionState, activityLevel: store.trafficActivityLevel, size: 6.5)
-            MiniTrafficSparkline(samples: store.trafficHistory)
-                .frame(width: expanded ? 58 : 45, height: 26)
+            LivePulseDot(state: store.connectionState, activityLevel: store.trafficActivityLevel, size: 6)
+            MiniTrafficSparkline(samples: store.trafficHistory, showGlowingTip: false)
+                .frame(width: expanded ? 56 : 44, height: 24)
             VStack(alignment: .leading, spacing: 2) {
-                speed(store.currentDownSpeed, icon: "arrow.down", tint: .cyan)
-                speed(store.currentUpSpeed, icon: "arrow.up", tint: .indigo)
+                speed(store.currentDownSpeed, icon: "arrow.down", tint: AppPalette.download)
+                speed(store.currentUpSpeed, icon: "arrow.up", tint: AppPalette.upload)
             }
-            .frame(width: 71, alignment: .leading)
+            .frame(width: 72, alignment: .leading)
         }
         .frame(height: 46)
     }
@@ -164,7 +161,7 @@ private struct HUDMeters: View {
             Image(systemName: icon).foregroundStyle(tint)
             Text(ByteFormat.compactSpeed(value)).lineLimit(1).minimumScaleFactor(0.85)
         }
-        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+        .font(.system(size: 11, weight: .semibold).monospacedDigit())
     }
 }
 
@@ -184,9 +181,26 @@ private struct HUDDragRegion: NSViewRepresentable {
         weak var presentation: HUDPresentation?
         private var start: CGPoint?
         private var dragging = false
+        private var pushedCursor = false
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+
+        private func cleanupCursorIfNeeded() {
+            if pushedCursor {
+                NSCursor.pop()
+                pushedCursor = false
+            }
+            dragging = false
+            start = nil
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                cleanupCursorIfNeeded()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
 
         override func mouseDown(with event: NSEvent) {
             start = NSEvent.mouseLocation
@@ -199,18 +213,26 @@ private struct HUDDragRegion: NSViewRepresentable {
                 guard hypot(mouse.x - start.x, mouse.y - start.y) > 2 else { return }
                 dragging = true
                 presentation?.controller?.beginDrag(at: start)
-                NSCursor.closedHand.push()
+                if !pushedCursor {
+                    NSCursor.closedHand.push()
+                    pushedCursor = true
+                }
             }
             presentation?.controller?.drag(to: mouse)
         }
 
         override func mouseUp(with event: NSEvent) {
-            start = nil
-            guard dragging else { return }
-            dragging = false
-            NSCursor.pop()
-            presentation?.controller?.endDrag(at: NSEvent.mouseLocation)
+            let wasDragging = dragging
+            cleanupCursorIfNeeded()
+            guard wasDragging else { return }
+            presentation?.controller?.endDrag(NSEvent.mouseLocation)
         }
+    }
+}
+
+private extension FloatingHUDController {
+    func endDrag(_ location: CGPoint) {
+        endDrag(at: location)
     }
 }
 
@@ -252,7 +274,7 @@ private struct HUDControls: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 25, height: 25)
-                .background(.primary.opacity(0.08), in: Circle())
+                .background(.primary.opacity(0.07), in: Circle())
                 .contentShape(.circle)
         }
         .buttonStyle(TactileCardButtonStyle())
@@ -273,8 +295,6 @@ private struct HUDNodePicker: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(exit.nodeName)
                         .font(.caption.weight(.semibold))
-                        .contentTransition(.opacity)
-                        .animation(Motion.page, value: exit.nodeName)
                     HStack(spacing: 3) {
                         Text(store.currentMode.localizedTitle)
                             .foregroundStyle(.secondary)

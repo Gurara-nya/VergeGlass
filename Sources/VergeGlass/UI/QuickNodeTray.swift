@@ -1,56 +1,120 @@
 import SwiftUI
 
 struct QuickNodeTray: View {
-    static let rowStride: CGFloat = 48
-    static let headerAndInsets: CGFloat = 58
-    static let motion = Animation.spring(response: 0.36, dampingFraction: 0.90)
+    static let rowStride: CGFloat = 46
+    static let headerAndInsets: CGFloat = 56
+    static let searchBarHeight: CGFloat = 34
+    static let motion = Animation.spring(response: 0.30, dampingFraction: 0.92)
 
     static func transition(opensUp: Bool) -> AnyTransition {
-        .opacity.combined(with: .offset(y: opensUp ? 16 : -16))
+        .opacity.combined(with: .offset(y: opensUp ? 12 : -12))
     }
 
     let store: AppStore
+    var allowsSearch: Bool = false
     let onClose: () -> Void
     var onCountChange: (() -> Void)? = nil
 
     @ViewState private var selecting: String?
     @ViewState private var failed: String?
+    @ViewState private var sortByDelay: Bool = false
+    @ViewState private var filterText: String = ""
     @Namespace private var highlight
+
+    private func processedNodes(_ raw: [String]) -> [String] {
+        let filtered = filterText.isEmpty ? raw : raw.filter { $0.localizedCaseInsensitiveContains(filterText) }
+        guard sortByDelay else { return filtered }
+        return filtered.map { name in
+            let rank = store.effectiveDelay(for: name).map { $0 > 0 ? $0 : Int.max } ?? (Int.max - 1)
+            return (name: name, rank: rank)
+        }.sorted {
+            if $0.rank != $1.rank { return $0.rank < $1.rank }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }.map(\.name)
+    }
 
     var body: some View {
         let selection = store.quickNodeSelection
-        let nodes = selection?.nodes ?? []
+        let allNodes = selection?.nodes ?? []
+        let nodes = processedNodes(allNodes)
         VStack(spacing: 0) {
-            NodeTrayHeader(store: store, nodes: nodes)
-                .padding(.horizontal, 5)
-                .frame(height: Self.headerAndInsets - 12)
+            NodeTrayHeader(
+                store: store,
+                nodes: allNodes,
+                sortByDelay: $sortByDelay
+            )
+            .padding(.horizontal, 5)
+            .frame(height: Self.headerAndInsets - 12)
+
+            if allowsSearch && allNodes.count > 8 {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    TextField("筛选节点…", text: $filterText)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                    if !filterText.isEmpty {
+                        Button {
+                            filterText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, 4)
+                .padding(.bottom, 6)
+            }
 
             if let selection, store.connectionState.isConnected {
-                ScrollView {
-                    LazyVStack(spacing: 5) {
-                        ForEach(nodes, id: \.self) { name in
-                            let current = selection.group.now == name
-                            Button {
-                                select(name, in: selection.group)
-                            } label: {
-                                QuickNodeCard(
-                                    name: name, item: store.proxies[name], selected: current,
-                                    selecting: selecting == name, failed: failed == name,
-                                    testing: store.testingProxies.contains(name),
-                                    delay: store.effectiveDelay(for: name), highlight: highlight
-                                )
+                if nodes.isEmpty {
+                    Text("没有匹配的节点")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            LazyVStack(spacing: 4) {
+                                ForEach(nodes, id: \.self) { name in
+                                    let current = selection.group.now == name
+                                    QuickNodeCard(
+                                        monitor: store.nodeMonitor,
+                                        name: name,
+                                        item: store.proxies[name],
+                                        selected: current,
+                                        selecting: selecting == name,
+                                        failed: failed == name,
+                                        testing: store.testingProxies.contains(name),
+                                        delay: store.effectiveDelay(for: name),
+                                        highlight: highlight,
+                                        onSelect: { select(name, in: selection.group) },
+                                        onTestSingle: { Task { await store.testDelay(for: name) } }
+                                    )
+                                    .disabled(selecting != nil)
+                                    .id(name)
+                                }
                             }
-                            .buttonStyle(TactileCardButtonStyle())
-                            .disabled(selecting != nil)
-                            .help(name)
-                            .accessibilityAddTraits(current ? .isSelected : [])
+                            .animation(Motion.snappy, value: selection.group.now)
+                            .padding(.vertical, 2)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .id(selection.group.name)
+                        .onAppear {
+                            if let active = selection.group.now {
+                                DispatchQueue.main.async {
+                                    scroll.scrollTo(active, anchor: .center)
+                                }
+                            }
                         }
                     }
-                    .animation(Motion.snappy, value: selection.group.now)
-                    .padding(.vertical, 2)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .id(selection.group.name)
             } else {
                 Label(store.connectionState.isConnected ? "没有可手动切换的节点" : "内核未连接",
                       systemImage: "network.slash")
@@ -61,8 +125,11 @@ struct QuickNodeTray: View {
         }
         .padding(.horizontal, 11)
         .padding(.bottom, 12)
-        .onChange(of: nodes.count) { _, _ in onCountChange?() }
-        .onDisappear { selecting = nil }
+        .onChange(of: allNodes.count) { _, _ in onCountChange?() }
+        .onDisappear {
+            selecting = nil
+            filterText = ""
+        }
     }
 
     private func select(_ name: String, in group: ProxyItem) {
@@ -78,7 +145,7 @@ struct QuickNodeTray: View {
             await store.selectProxy(group: group.name, proxy: name)
             guard selecting == name else { return }
             if store.proxies[group.name]?.now == name {
-                try? await Task.sleep(for: .milliseconds(190))
+                try? await Task.sleep(for: .milliseconds(160))
                 if selecting == name { onClose() }
             } else {
                 failed = name
@@ -91,59 +158,74 @@ struct QuickNodeTray: View {
 private struct NodeTrayHeader: View {
     let store: AppStore
     let nodes: [String]
+    @Binding var sortByDelay: Bool
     @ReducedMotion private var reduceMotion
 
     var body: some View {
         let busy = store.isTestingGroup
         let pending = busy ? nodes.reduce(0) { $0 + (store.testingProxies.contains($1) ? 1 : 0) } : 0
         let done = nodes.count - pending
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .foregroundStyle(Color.accentColor)
-                .font(.system(size: 14, weight: .semibold))
-            Text("切换节点")
                 .font(.system(size: 13, weight: .semibold))
+            Text(store.quickNodeSelection?.group.name ?? "切换节点")
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
             Text(verbatim: "\(nodes.count)")
-                .font(.caption.monospacedDigit().weight(.medium))
+                .font(.caption2.monospacedDigit().weight(.medium))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(.primary.opacity(0.07), in: Capsule())
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(.primary.opacity(0.06), in: Capsule())
             Spacer()
+
+            Button {
+                sortByDelay.toggle()
+            } label: {
+                Image(systemName: sortByDelay ? "arrow.up.arrow.down.circle.fill" : "arrow.up.arrow.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(sortByDelay ? Color.accentColor : .secondary)
+                    .frame(width: 25, height: 25)
+                    .background(sortByDelay ? Color.accentColor.opacity(0.13) : .primary.opacity(0.055), in: Circle())
+            }
+            .buttonStyle(TactileCardButtonStyle())
+            .help(sortByDelay ? "已按延迟排序（点击恢复默认顺序）" : "按延迟从低到高排序")
+
             Button {
                 Task { await store.testQuickNodeDelays() }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     if busy {
                         ProgressView(value: Double(done), total: Double(max(1, nodes.count)))
                             .progressViewStyle(.circular)
                             .controlSize(.mini)
-                            .frame(width: 14, height: 14)
+                            .frame(width: 13, height: 13)
                     } else {
                         Image(systemName: "bolt.fill")
                     }
-                    Text(busy ? "测速中 \(done)/\(nodes.count)" : "一键测速")
+                    Text(busy ? "\(done)/\(nodes.count)" : "测速")
                         .monospacedDigit()
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 11)
-                .frame(height: 27)
-                .background(Color.accentColor.opacity(0.15), in: Capsule())
+                .padding(.horizontal, 10)
+                .frame(height: 25)
+                .background(Color.accentColor.opacity(0.13), in: Capsule())
                 .contentShape(.capsule)
             }
             .buttonStyle(TactileCardButtonStyle())
             .disabled(busy || nodes.isEmpty || !store.connectionState.isConnected)
             .animation(reduceMotion ? nil : Motion.snappy, value: busy)
-            .help("测量全部节点延迟，保持当前顺序和选择")
+            .help("测量全部节点延迟")
         }
         .overlay(alignment: .top) {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Rectangle().fill(.primary.opacity(0.10))
+                    Rectangle().fill(.primary.opacity(0.08))
                     if busy {
                         Capsule()
-                            .fill(LinearGradient(colors: [.cyan, .blue], startPoint: .leading, endPoint: .trailing))
+                            .fill(Color.accentColor)
                             .frame(width: geometry.size.width * CGFloat(done) / CGFloat(max(1, nodes.count)))
                             .animation(reduceMotion ? nil : Motion.list, value: done)
                     }
@@ -155,6 +237,7 @@ private struct NodeTrayHeader: View {
 }
 
 private struct QuickNodeCard: View {
+    let monitor: NodeMonitor
     let name: String
     let item: ProxyItem?
     let selected: Bool
@@ -163,60 +246,84 @@ private struct QuickNodeCard: View {
     let testing: Bool
     let delay: Int?
     let highlight: Namespace.ID
+    let onSelect: () -> Void
+    let onTestSingle: () -> Void
 
     @ViewState private var hovering = false
     @ReducedMotion private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-        HStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(selected ? Color.accentColor : Color.primary.opacity(0.07))
-                if selecting && !selected {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: selected ? "checkmark" : "globe")
-                        .font(.system(size: 12, weight: selected ? .bold : .medium))
-                        .foregroundStyle(selected ? Color.white : .secondary)
-                        .contentTransition(.symbolEffect(.replace))
-                }
-            }
-            .frame(width: 26, height: 26)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: name)
-                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                    .truncationMode(.middle)
-                HStack(spacing: 5) {
-                    if failed {
-                        Text("切换失败，点击重试").foregroundStyle(.orange)
-                    } else {
-                        if selected {
-                            Text("已选中").foregroundStyle(Color.accentColor)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(spacing: 9) {
+            Button(action: onSelect) {
+                HStack(spacing: 9) {
+                    ZStack {
+                        Circle()
+                            .fill(selected ? Color.accentColor : Color.primary.opacity(0.06))
+                        if selecting && !selected {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: selected ? "checkmark" : "globe")
+                                .font(.system(size: 11, weight: selected ? .bold : .medium))
+                                .foregroundStyle(selected ? Color.white : .secondary)
                         }
-                        if let type = item?.type { Text(verbatim: type.uppercased()) }
-                        if item?.udp == true { Text("· UDP") }
                     }
+                    .frame(width: 24, height: 24)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: name)
+                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                            .truncationMode(.middle)
+                        HStack(spacing: 5) {
+                            if failed {
+                                Text("切换失败，点击重试").foregroundStyle(.orange)
+                            } else {
+                                let recent = monitor.recent(name, limit: 10)
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: 5) {
+                                        if selected { Text("当前").foregroundStyle(Color.accentColor) }
+                                        if let type = item?.type { Text(verbatim: type.uppercased()) }
+                                        if item?.udp == true { Text("· UDP") }
+                                    }
+                                    if let type = item?.type { Text(verbatim: type.uppercased()) }
+                                    if let type = item?.type { Text(verbatim: type.uppercased()).minimumScaleFactor(0.8) }
+                                }
+                                if !recent.isEmpty {
+                                    NodeDots(samples: recent, columns: 10).frame(width: 58).layoutPriority(1)
+                                }
+                            }
+                        }
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
+                .contentShape(.rect)
             }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-            NodeDelayBadge(delay: delay, testing: testing)
-                .fixedSize()
+            .buttonStyle(.plain)
+            .help(name)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+
+            FollowButton(monitor: monitor, name: name)
+            Button(action: onTestSingle) {
+                NodeDelayBadge(delay: delay, testing: testing)
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .disabled(testing)
+            .help("单独测试此节点延迟")
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 9)
         .frame(height: QuickNodeTray.rowStride - 5)
         .background {
             if selected {
-                shape.fill(Color.accentColor.opacity(0.16))
-                    .overlay { shape.strokeBorder(Color.accentColor.opacity(0.38), lineWidth: 1) }
+                shape.fill(Color.accentColor.opacity(0.13))
+                    .overlay { shape.strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1) }
                     .matchedGeometryEffect(id: "current", in: highlight)
             }
         }
-        .background(.primary.opacity(hovering ? 0.095 : 0.045), in: shape)
+        .background(.primary.opacity(hovering ? 0.075 : 0.035), in: shape)
         .contentShape(shape)
         .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : Motion.hover, value: hovering)
@@ -229,17 +336,15 @@ struct NodeDelayBadge: View {
 
     var body: some View {
         let status = NodeLatency(delay: delay, testing: testing)
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             LatencyBars(status: status)
             Text(verbatim: status.text)
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(status.tint)
-                .contentTransition(.opacity)
         }
-        .padding(.horizontal, 8)
-        .frame(height: 22)
+        .padding(.horizontal, 7)
+        .frame(height: 21)
         .background(status.tint.opacity(0.10), in: Capsule())
-        .animation(Motion.page, value: status.text)
     }
 }
 
@@ -256,10 +361,10 @@ struct NodeLatency {
             (bars, tint, text) = (0, .accentColor, "测速中")
         } else if let delay, delay > 0 {
             bars = delay < 120 ? 4 : (delay < 280 ? 3 : (delay < 500 ? 2 : 1))
-            tint = bars == 4 ? .green : (bars == 3 ? .orange : .red)
+            tint = NodeSample.Quality(delay: delay).tint
             text = "\(delay) ms"
         } else {
-            (bars, tint, text) = (0, timedOut ? .red : .secondary, timedOut ? "超时" : "未测速")
+            (bars, tint, text) = (0, timedOut ? NodeSample.Quality.failed.tint : .secondary, timedOut ? "失败" : "未测速")
         }
     }
 }
@@ -278,7 +383,7 @@ struct LatencyBars: View {
                 let length = CGFloat(4 + index * 2)
                 let width: CGFloat = compact ? 2.5 : 3.5
                 Capsule()
-                    .fill(index < status.bars ? status.tint : Color.primary.opacity(compact ? 0.16 : 0.23))
+                    .fill(index < status.bars ? status.tint : Color.primary.opacity(compact ? 0.15 : 0.22))
                     .frame(width: vertical ? length : width, height: vertical ? width : length)
             }
         }

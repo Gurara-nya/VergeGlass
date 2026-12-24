@@ -74,7 +74,7 @@ struct FluidThroughputChart: View {
                         path.move(to: CGPoint(x: 0, y: y))
                         path.addLine(to: CGPoint(x: width, y: y))
                     }
-                    .stroke(.secondary.opacity(0.25), style: StrokeStyle(lineWidth: 0.6, dash: index == 2 ? [] : [3, 4]))
+                    .stroke(.secondary.opacity(0.18), style: StrokeStyle(lineWidth: 0.6, dash: index == 2 ? [] : [3, 4]))
                     Text(verbatim: label(scale * (1 - fraction)))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -95,9 +95,9 @@ struct FluidThroughputChart: View {
                         path.move(to: CGPoint(x: x, y: 0))
                         path.addLine(to: CGPoint(x: x, y: height))
                     }
-                    .stroke(.primary.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    marker(.indigo).position(x: x, y: height * (1 - Double(sample.up) / scale))
-                    marker(.cyan).position(x: x, y: height * (1 - Double(sample.down) / scale))
+                    .stroke(.primary.opacity(0.32), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    marker(AppPalette.upload).position(x: x, y: height * (1 - Double(sample.up) / scale))
+                    marker(AppPalette.download).position(x: x, y: height * (1 - Double(sample.down) / scale))
                 }
             }
             .frame(width: geometry.size.width, height: height, alignment: .topLeading)
@@ -119,8 +119,8 @@ struct FluidThroughputChart: View {
     }
 
     private func marker(_ color: Color) -> some View {
-        Circle().fill(color).frame(width: 7, height: 7)
-            .background(Circle().fill(color.opacity(0.25)).padding(-3))
+        Circle().fill(color).frame(width: 6.5, height: 6.5)
+            .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1))
     }
 }
 
@@ -133,8 +133,8 @@ private struct Waveform: NSViewRepresentable {
 
     func updateNSView(_ view: PlotView, context: Context) {
         view.update(samples, ceiling: ceiling, animate: animate,
-                    down: Color.cyan.resolve(in: context.environment).cgColor,
-                    up: Color.indigo.resolve(in: context.environment).cgColor)
+                    down: AppPalette.download.resolve(in: context.environment).cgColor,
+                    up: AppPalette.upload.resolve(in: context.environment).cgColor)
     }
 
     /// Only the two paths and their masks change once per sample. Core Animation handles
@@ -204,12 +204,12 @@ private struct Waveform: NSViewRepresentable {
 
         init(dashed: Bool) {
             stroke.fillColor = nil
-            stroke.lineWidth = dashed ? 1.6 : 2.1
+            stroke.lineWidth = dashed ? 1.4 : 1.8
             stroke.lineCap = .round
             stroke.lineJoin = .round
             if dashed { stroke.lineDashPattern = [4, 3] }
             fill.mask = mask
-            fill.opacity = dashed ? 0.14 : 0.32
+            fill.opacity = dashed ? 0.08 : 0.18
         }
 
         func setColor(_ color: CGColor) {
@@ -236,8 +236,6 @@ private struct Waveform: NSViewRepresentable {
             mask.path = TrafficPlot.area(line, from: 0, to: bounds.width, baseline: bounds.height).cgPath
 
             if animate, previous.count == points.count, let first = previous.first, let last = previous.last {
-                // Match the path element counts. Slide the oldest sample off the left edge
-                // while the newest segment grows from the previous endpoint.
                 let start = TrafficPlot.curve(previous + [last])
                 let left = CGPoint(x: -points[1].x, y: first.y)
                 let end = TrafficPlot.curve([left] + points)
@@ -252,7 +250,7 @@ private struct Waveform: NSViewRepresentable {
             let animation = CABasicAnimation(keyPath: "path")
             animation.fromValue = from.cgPath
             animation.toValue = to.cgPath
-            animation.duration = 0.32
+            animation.duration = 0.28
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             layer.add(animation, forKey: "slide")
         }

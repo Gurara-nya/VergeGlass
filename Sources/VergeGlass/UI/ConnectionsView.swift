@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private enum ConnectionSort: String, CaseIterable, Identifiable {
@@ -13,9 +14,14 @@ struct ConnectionsView: View {
     @ViewState private var searchText = ""
     @ViewState private var sortMode: ConnectionSort = .speed
     @ViewState private var activeSpeedOnly = false
+    @ViewState private var confirmCloseAll = false
+
+    private var isFiltered: Bool {
+        !searchText.isEmpty || activeSpeedOnly
+    }
 
     private var filtered: [LiveConnectionRow] {
-        let items = !activeSpeedOnly && searchText.isEmpty ? store.liveConnections : store.liveConnections.filter { row in
+        let items = !isFiltered ? store.liveConnections : store.liveConnections.filter { row in
             if activeSpeedOnly && row.totalSpeed == 0 {
                 return false
             }
@@ -45,20 +51,17 @@ struct ConnectionsView: View {
         let rows = filtered
         VStack(spacing: 0) {
             PageHeader {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("实时连接")
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                    ConnectionSummary(store: store, count: rows.count)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+                WorkspaceTitle(
+                    title: "实时连接",
+                    detail: "\(rows.count) / \(store.liveConnections.count) 条连接  ·  累计 ↓ \(ByteFormat.bytes(store.sessionDownTotal))  ↑ \(ByteFormat.bytes(store.sessionUpTotal))"
+                )
             } controls: {
-                TextField("搜索域名 / 进程 / 节点 / 规则…", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .frame(width: 210)
-                    .glassEffect(.regular, in: Capsule())
+                WorkspaceSearch(
+                    query: $searchText,
+                    prompt: "搜索域名 / 进程 / 节点 / 规则",
+                    width: 224,
+                    focusTrigger: store.searchFocusTrigger
+                )
 
                 Picker("排序", selection: $sortMode) {
                     ForEach(ConnectionSort.allCases) { m in
@@ -67,20 +70,33 @@ struct ConnectionsView: View {
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
-                .frame(width: 112)
+                .frame(width: 108)
                 .help("排序方式")
 
-                Toggle("仅看活跃", isOn: $activeSpeedOnly)
+                Toggle("仅活跃", isOn: $activeSpeedOnly)
                     .toggleStyle(.checkbox)
-                    .font(.caption)
+                    .font(.callout)
+
+                Button {
+                    store.isConnectionsPaused.toggle()
+                } label: {
+                    Image(systemName: store.isConnectionsPaused ? "play.fill" : "pause.fill")
+                }
+                .buttonStyle(.bordered)
+                .help(store.isConnectionsPaused ? "恢复列表刷新" : "暂停列表刷新")
 
                 Button(role: .destructive) {
-                    Task { await store.closeAllConnections() }
+                    if isFiltered {
+                        let ids = rows.map(\.id)
+                        Task { await store.closeConnections(ids: ids) }
+                    } else {
+                        confirmCloseAll = true
+                    }
                 } label: {
-                    Label("全部断开", systemImage: "xmark.octagon")
+                    Text(isFiltered ? "断开匹配 (\(rows.count))" : "全部断开")
                 }
-                .buttonStyle(.glass)
-                .disabled(store.liveConnections.isEmpty)
+                .buttonStyle(.bordered)
+                .disabled(rows.isEmpty)
             }
             .padding(.horizontal, 22)
             .padding(.top, 18)
@@ -88,50 +104,46 @@ struct ConnectionsView: View {
 
             if rows.isEmpty {
                 ContentUnavailableView(
-                    "无匹配连接",
+                    isFiltered ? "无匹配连接" : "暂无活跃连接",
                     systemImage: "point.topleft.down.to.point.bottomright.curvepath",
-                    description: Text("当前没有符合筛选条件的活跃连接。")
+                    description: Text(isFiltered ? "当前没有符合筛选条件的活跃连接。" : "本机发起网络连接后会在此实时展示。")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 6) {
                         ForEach(rows) { row in
-                            ConnectionGlassRow(row: row) {
+                            ConnectionRowView(row: row) {
                                 Task { await store.closeConnection(id: row.id) }
                             }
                         }
                     }
-                    .animation(Motion.list, value: sortMode)
                     .padding(.horizontal, 22)
                     .padding(.bottom, 24)
                 }
-                .scrollContentBackground(.hidden)
             }
+        }
+        .alert("断开所有活跃连接？", isPresented: $confirmCloseAll) {
+            Button("取消", role: .cancel) {}
+            Button("全部断开", role: .destructive) {
+                Task { await store.closeAllConnections() }
+            }
+        } message: {
+            Text("当前正在进行的下载、流媒体或长连接将会中断。")
         }
     }
 }
 
-private struct ConnectionSummary: View {
-    let store: AppStore
-    let count: Int
-
-    var body: some View {
-        Text("\(count) / \(store.liveConnections.count) 条连接 · 累计 ↓ \(ByteFormat.bytes(store.sessionDownTotal))  ↑ \(ByteFormat.bytes(store.sessionUpTotal))")
-    }
-}
-
-private struct ConnectionGlassRow: View {
+private struct ConnectionRowView: View {
     let row: LiveConnectionRow
     let onClose: () -> Void
-    @ViewState private var isHovering = false
 
     var body: some View {
         let conn = row.connection
         let isActiveFlow = row.totalSpeed > 0
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let ruleSummary = conn.rule + (conn.rulePayload.map { $0.isEmpty ? "" : "(\($0))" } ?? "")
 
-        HStack(spacing: 12) {
+        HStack(spacing: 11) {
             Image(nsImage: AppIconCache.shared.icon(for: conn.metadata.processPath, processName: conn.displayProcess))
                 .resizable()
                 .frame(width: 24, height: 24)
@@ -141,15 +153,14 @@ private struct ConnectionGlassRow: View {
                 HStack(spacing: 6) {
                     if isActiveFlow {
                         Circle()
-                            .fill(.cyan)
-                            .frame(width: 6, height: 6)
-                            .shadow(color: .cyan.opacity(0.65), radius: 2)
+                            .fill(AppPalette.download)
+                            .frame(width: 5.5, height: 5.5)
                     }
 
                     Text(conn.displayHost)
                         .help(conn.displayHost)
                         .truncationMode(.middle)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.weight(.medium))
                         .lineLimit(1)
 
                     if let port = conn.metadata.destinationPort, !port.isEmpty {
@@ -159,19 +170,19 @@ private struct ConnectionGlassRow: View {
                     }
 
                     if let net = conn.metadata.network?.uppercased() {
-                        ProtocolTag(text: net, color: net == "UDP" ? .teal : .blue)
+                        ProtocolTag(text: net, color: .secondary)
                     }
                 }
 
                 HStack(spacing: 6) {
                     Text(conn.displayProcess)
-                        .help(conn.displayProcess)
+                        .help(conn.metadata.processPath ?? conn.displayProcess)
                         .lineLimit(1)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text("·")
                         .foregroundStyle(.tertiary)
-                    Text(conn.rule + (conn.rulePayload.map { $0.isEmpty ? "" : "(\($0))" } ?? ""))
+                    Text(ruleSummary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -192,42 +203,57 @@ private struct ConnectionGlassRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                ProtocolTag(text: conn.primaryChain, color: conn.primaryChain == "DIRECT" ? .green : .purple)
+                ProtocolTag(
+                    text: conn.primaryChain,
+                    color: conn.primaryChain == "DIRECT" ? .green : .accentColor
+                )
             }
-            .frame(maxWidth: 190, alignment: .trailing)
+            .frame(maxWidth: 185, alignment: .trailing)
             .help(conn.chains.reversed().joined(separator: " → "))
 
             VStack(alignment: .trailing, spacing: 2) {
                 if isActiveFlow {
                     Text("↓ \(ByteFormat.speed(row.downSpeed))  ↑ \(ByteFormat.speed(row.upSpeed))")
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(AppPalette.download)
                 }
                 Text("↓ \(ByteFormat.bytes(conn.download))  ↑ \(ByteFormat.bytes(conn.upload))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .frame(width: 150, alignment: .trailing)
+            .minimumScaleFactor(0.82)
+            .frame(width: 148, alignment: .trailing)
 
             Button(action: onClose) {
                 Image(systemName: "xmark")
-                    .font(.caption2.weight(.bold))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.bordered)
             .controlSize(.small)
-            .opacity(isHovering ? 1.0 : 0.65)
             .help("断开此连接")
         }
         .lineLimit(1)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.primary.opacity(isHovering ? 0.10 : 0.055), in: shape)
-        .background(Color.cyan.opacity(isActiveFlow ? 0.045 : 0), in: shape)
-        .animation(Motion.hover, value: isHovering)
-        .onHover { hovering in
-            isHovering = hovering
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
+        .modifier(WorkspaceTile(selected: false, radius: 11))
+        .contextMenu {
+            Button("复制目标地址", systemImage: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                let hostPort = conn.metadata.destinationPort.map { "\(conn.displayHost):\($0)" } ?? conn.displayHost
+                NSPasteboard.general.setString(hostPort, forType: .string)
+            }
+            Button("复制进程信息", systemImage: "terminal") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(conn.metadata.processPath ?? conn.displayProcess, forType: .string)
+            }
+            Button("复制命中规则", systemImage: "list.bullet.rectangle") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("\(ruleSummary) → \(conn.chains.reversed().joined(separator: " → "))", forType: .string)
+            }
+            Divider()
+            Button("断开此连接", systemImage: "xmark.circle", role: .destructive, action: onClose)
         }
     }
 }

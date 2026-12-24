@@ -10,6 +10,37 @@ private final class FloatingCapsulePanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
+/// Ensures hover enter/exit events fire reliably even when another app is active in the foreground.
+private final class AlwaysTrackingHostingView<Content: View>: NSHostingView<Content> {
+    var onHoverChanged: (() -> Void)?
+    private var trackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onHoverChanged?()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onHoverChanged?()
+    }
+}
+
 enum HUDEdge: String, Codable {
     case left, right, top, bottom
     var vertical: Bool { self == .left || self == .right }
@@ -130,9 +161,12 @@ final class FloatingHUDController: NSObject {
             window.hasShadow = false
             window.acceptsMouseMovedEvents = true
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            let host = NSHostingView(rootView: FloatingHUDView(store: store, presentation: presentation)
+            let host = AlwaysTrackingHostingView(rootView: FloatingHUDView(store: store, presentation: presentation)
                 .respectMotionPreference())
             host.sizingOptions = []
+            host.onHoverChanged = { [weak self] in
+                self?.updateHover()
+            }
             window.contentView = host
             panel = window
         }
@@ -147,10 +181,10 @@ final class FloatingHUDController: NSObject {
         trimTask?.cancel()
         removeDismissMonitors()
         dragStart = nil
-        withAnimation(.easeOut(duration: 0.16)) { presentation.visible = false }
+        withAnimation(.easeOut(duration: 0.15)) { presentation.visible = false }
         hideTask?.cancel()
         hideTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(180))
+            try? await Task.sleep(for: .milliseconds(170))
             guard let self, !Task.isCancelled, !self.presentation.visible else { return }
             self.panel?.orderOut(nil)
             self.panel = nil
@@ -179,7 +213,6 @@ final class FloatingHUDController: NSObject {
         case .controls:
             size = CGSize(width: 342, height: HUDLayout.headerHeight + HUDLayout.controlsHeight)
         case .nodes:
-            // Keep the header under the pointer even halfway down a small display.
             let room = opensUp ? bounds.maxY - anchor.y : anchor.y - bounds.minY
             let chrome = HUDLayout.headerHeight + HUDLayout.controlsHeight + QuickNodeTray.headerAndInsets
             let roomForRows = Int((room + HUDLayout.headerHeight / 2 - 6 - chrome) / QuickNodeTray.rowStride)
@@ -209,8 +242,6 @@ final class FloatingHUDController: NSObject {
         local.offsetBy(dx: origin.x, dy: origin.y)
     }
 
-    // Keep the panel only as large as the animation needs. Once settled, transparent
-    // space from an expanded tray cannot intercept clicks on other applications.
     private func display(_ mode: HUDMode, immediate: Bool = false) {
         guard let panel else { return }
         let next = layout(for: mode)
@@ -225,7 +256,7 @@ final class FloatingHUDController: NSObject {
         if mode == .nodes { installDismissMonitors() } else { removeDismissMonitors() }
         if animate {
             trimTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(440))
+                try? await Task.sleep(for: .milliseconds(420))
                 guard let self, !Task.isCancelled, self.dragStart == nil else { return }
                 self.setViewport(target)
                 self.updateHover()
@@ -266,7 +297,7 @@ final class FloatingHUDController: NSObject {
         let inside = screenRect(presentation.layout.frame).insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation)
         if inside && mode.expanded { return }
         if !inside && (mode == restingMode || (mode == .nodes && position.edge == nil)) { return }
-        let delay = inside ? 65 : (position.edge == nil ? 240 : (mode == .nodes ? 800 : 520))
+        let delay = inside ? 55 : (position.edge == nil ? 240 : (mode == .nodes ? 800 : 480))
         hoverTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(delay))
             guard let self, !Task.isCancelled, self.dragStart == nil else { return }

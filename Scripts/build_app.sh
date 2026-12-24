@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
 APP_NAME="VergeGlass"
-VERSION="2.0.0"
-BUILD_NUMBER="6"
+VERSION="2.2.0"
+BUILD_NUMBER="9"
 if [[ "$CONFIG" != "release" && "$CONFIG" != "debug" ]] || [[ "$#" -gt 2 ]] ||
     [[ -n "${2:-}" && ( "$2" != "--dmg" || "$CONFIG" != "release" ) ]]; then
     echo "Usage: $0 [release [--dmg] | debug]" >&2

@@ -32,7 +32,7 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     WorkspaceTitle(title: "设置", detail: "VergeGlass \(version)  ·  \(store.backendMode.title)")
                     Spacer()
@@ -48,16 +48,17 @@ struct SettingsView: View {
                 .controlSize(.large)
             }
             .padding(.top, 18)
-            .padding(.bottom, 15)
+            .padding(.bottom, 14)
             .padding(.horizontal, 22)
 
             ZStack(alignment: .top) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 15) {
+                    VStack(alignment: .leading, spacing: 14) {
                         switch section {
                         case .general:
                             StartupSettings(preferences: store.startup)
                             appearance
+                            shortcutsCard
                         case .runtime:
                             runtimeCard
                             networkCard
@@ -75,9 +76,8 @@ struct SettingsView: View {
                     .padding(.top, 1)
                     .padding(.bottom, 22)
                 }
-                .scrollContentBackground(.hidden)
                 .id(section)
-                .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 5)))
+                .transition(.opacity)
             }
             .animation(reduceMotion ? nil : Motion.page, value: section)
         }
@@ -116,7 +116,7 @@ struct SettingsView: View {
                 .frame(width: 197)
             }
             PreferenceDivider()
-            PreferenceRow(title: "桌面悬浮胶囊", detail: "拖至屏幕边缘自动收起，点击节点名切换或测速。") {
+            PreferenceRow(title: "桌面悬浮胶囊", detail: "拖至屏幕边缘自动收起，悬停展开控制与节点切换。") {
                 HStack(spacing: 10) {
                     Text("⇧⌘H").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                     Toggle("桌面悬浮胶囊", isOn: $store.showFloatingHUD).labelsHidden().toggleStyle(.switch)
@@ -126,6 +126,33 @@ struct SettingsView: View {
             PreferenceRow(title: "减少动画", detail: "系统开启「减弱动态效果」时，应用也会自动跟随。") {
                 Toggle("减少动画", isOn: $preferences.reduceMotion).labelsHidden().toggleStyle(.switch)
             }
+        }
+    }
+
+    private var shortcutsCard: some View {
+        PreferenceSection(title: "常用快捷键", symbol: "command", tint: .secondary) {
+            VStack(spacing: 8) {
+                shortcutRow("快速切换页面（概览 ～ 日志）", keys: "⌘1 ～ ⌘7")
+                shortcutRow("查看关注节点监控", keys: "⌘8")
+                shortcutRow("定位并聚焦当前页搜索框", keys: "⌘F")
+                shortcutRow("开启 / 暂停代理接管", keys: "⇧⌘K")
+                shortcutRow("切换 TUN / 系统代理", keys: "⇧⌘T / ⇧⌘S")
+                shortcutRow("切换规则 / 全局 / 直连模式", keys: "⇧⌘1 / 2 / 3")
+            }
+        }
+    }
+
+    private func shortcutRow(_ label: String, keys: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(keys)
+                .font(.caption.weight(.semibold).monospaced())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
     }
 
@@ -144,7 +171,7 @@ struct SettingsView: View {
                     } else {
                         PreferenceRow(title: "内置 Mihomo", detail: "使用独立资料库，保留外部客户端的配置。") {
                             Button("使用独立内核") { Task { await store.changeBackend(.standalone) } }
-                                .buttonStyle(.glassProminent).disabled(!store.canChangeBackend)
+                                .buttonStyle(.borderedProminent).disabled(!store.canChangeBackend)
                         }
                     }
                 } else { compatibilityControls }
@@ -176,7 +203,7 @@ struct SettingsView: View {
                         .textSelection(.enabled)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
 
             case .customSocket:
@@ -198,11 +225,10 @@ struct SettingsView: View {
             Button("应用并连接外部内核") {
                 if store.isTunEnabled { confirmExternal = true } else { applyEndpoint() }
             }
-                .buttonStyle(.glassProminent)
-                .disabled(!store.canChangeBackend)
+            .buttonStyle(.borderedProminent)
+            .disabled(!store.canChangeBackend)
         }
     }
-
 
     private var networkCard: some View {
         @Bindable var preferences = store.startup
@@ -219,24 +245,37 @@ struct SettingsView: View {
                     .labelsHidden().toggleStyle(.switch).disabled(!store.connectionState.isConnected)
             }
             PreferenceDivider()
-            PreferenceRow(title: "IPv6", detail: "允许内核使用 IPv6 地址建立连接。") {
+            PreferenceRow(title: "IPv6", detail: "仅在代理节点支持 IPv6 出站时开启；关闭可避免浏览器 DoH 走 IPv6 导致连接失败。") {
                 Toggle("IPv6", isOn: Binding(get: { store.coreConfig?.ipv6 == true },
                     set: { value in Task { await store.toggleIPv6(value) } }))
                     .labelsHidden().toggleStyle(.switch).disabled(!store.connectionState.isConnected)
+            }
+            PreferenceDivider()
+            PreferenceRow(title: "终端代理命令", detail: "复制当前混合端口的 http_proxy / https_proxy / all_proxy 环境变量。") {
+                Button("复制命令") { store.copyProxyEnvCommand() }
+                    .buttonStyle(.bordered)
             }
         }
     }
 
     private var nodePreferences: some View {
-        PreferenceSection(title: "延迟测试", symbol: "bolt.fill", tint: .orange) {
+        @Bindable var monitor = store.nodeMonitor
+        return PreferenceSection(title: "延迟测试", symbol: "bolt.fill", tint: .orange) {
+            PreferenceRow(title: "自动监控关注的节点", detail: "每分钟通过节点请求下方地址，保留最近 24 小时的结果。关闭主窗口后仍会继续。") {
+                Toggle("自动监控", isOn: $monitor.enabled).labelsHidden().toggleStyle(.switch)
+            }
+            PreferenceDivider()
             HStack(spacing: 10) {
                 Text("测速地址").font(.body.weight(.medium))
                 TextField("https://…", text: $draftURL).textFieldStyle(.roundedBorder).onSubmit(applyDelayURL)
-                Button("应用", action: applyDelayURL).disabled(draftURL == store.delayTestURL)
+                Button("应用", action: applyDelayURL)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(draftURL == store.delayTestURL)
                 Button("恢复默认") {
                     draftURL = "https://www.gstatic.com/generate_204"
                     applyDelayURL()
                 }
+                .buttonStyle(.bordered)
             }
             PreferenceDivider()
             PreferenceRow(title: "超时时间", detail: "节点页、菜单栏与悬浮胶囊共用。") {
@@ -280,11 +319,11 @@ struct SettingsView: View {
     }
 
     private var about: some View {
-        GlassCard(cornerRadius: 19, padding: 20) {
+        GlassCard(cornerRadius: 14, padding: 20) {
             HStack(spacing: 16) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("VergeGlass \(version)").font(.title2.weight(.bold))
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 60, height: 60)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("VergeGlass \(version)").font(.title3.weight(.bold))
                     Text("内置 Mihomo v1.19.35   ·   Apple Silicon")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -295,7 +334,7 @@ struct SettingsView: View {
                         NSWorkspace.shared.open(root.appendingPathComponent("Licenses"))
                     }
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
             }
         }
     }
@@ -303,13 +342,15 @@ struct SettingsView: View {
     private var maintenance: some View {
         PreferenceSection(title: "内核维护", symbol: "wrench.and.screwdriver", tint: .indigo) {
             PreferenceRow(title: "清理 FakeIP 缓存", detail: "清除内核保存的域名与虚拟地址映射。") {
-                Button("清理缓存") { Task { await store.flushFakeIP() } }.buttonStyle(.glass)
+                Button("清理缓存") { Task { await store.flushFakeIP() } }
+                    .buttonStyle(.bordered)
                     .disabled(!store.connectionState.isConnected)
             }
             PreferenceDivider()
             PreferenceRow(title: "断开全部连接", detail: "会影响当前正在传输数据的应用。") {
                 Button("全部断开", role: .destructive) { confirmDisconnect = true }
-                    .buttonStyle(.glass).disabled(!store.connectionState.isConnected)
+                    .buttonStyle(.bordered)
+                    .disabled(!store.connectionState.isConnected)
             }
         }
     }
@@ -341,17 +382,18 @@ struct SettingsView: View {
             guard path.hasPrefix("/") else { store.showToast("请输入绝对路径"); return }
             endpoint = .unixSocket(path: path)
         case .httpController:
-            let host = httpHost.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let port = Int(httpPort), (1...65535).contains(port), !host.isEmpty else {
-                store.showToast("检查主机和端口")
+            let cleanHost = MihomoClient.formatHTTPHost(httpHost)
+            guard let port = Int(httpPort.trimmingCharacters(in: .whitespaces)),
+                  (1...65535).contains(port), !cleanHost.isEmpty else {
+                store.showToast("请检查主机地址和端口号")
                 return
             }
-            endpoint = .http(host: host, port: port, secret: httpSecret.isEmpty ? nil : httpSecret)
+            httpHost = cleanHost
+            endpoint = .http(host: cleanHost, port: port, secret: httpSecret.isEmpty ? nil : httpSecret)
         }
         Task { await store.changeBackend(.compatible, external: endpoint) }
     }
 }
-
 
 private struct StartupSettings: View {
     @Bindable var preferences: StartupPreferences
@@ -370,10 +412,11 @@ private struct StartupSettings: View {
                     Text(preferences.error ?? "需要在系统设置中允许此登录项。")
                         .font(.caption).foregroundStyle(.orange)
                     Spacer()
-                    Button("打开登录项", action: preferences.openLoginSettings).buttonStyle(.glass)
+                    Button("打开登录项", action: preferences.openLoginSettings)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
                 .padding(.top, 8)
-                .transition(.opacity)
             }
             PreferenceDivider()
             PreferenceRow(title: "启动时的窗口", detail: "静默时不弹出主窗口，菜单栏和已开启的胶囊仍可使用。") {

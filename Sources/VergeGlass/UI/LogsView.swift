@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct LogsView: View {
@@ -5,12 +6,6 @@ struct LogsView: View {
 
     @ViewState private var searchText = ""
     @ViewState private var autoScroll = true
-
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
 
     private var filteredLogs: [LogEntry] {
         guard !searchText.isEmpty else { return store.logs }
@@ -26,36 +21,34 @@ struct LogsView: View {
             PageHeader {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        Text("内核实时日志")
-                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                        Text("内核日志")
+                            .font(.system(size: 22, weight: .bold))
 
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             LivePulseDot(
                                 state: store.isLogsPaused ? .connecting : store.connectionState,
                                 activityLevel: store.isLogsPaused ? 0 : 0.4,
-                                size: 6
+                                size: 5.5
                             )
                             Text(store.isLogsPaused ? "已暂停" : "实时流")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(store.isLogsPaused ? .orange : .green)
-                                .contentTransition(.interpolate)
                         }
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .glassEffect(.regular.tint((store.isLogsPaused ? Color.orange : Color.green).opacity(0.14)), in: Capsule())
-                        .animation(Motion.snappy, value: store.isLogsPaused)
+                        .background((store.isLogsPaused ? Color.orange : Color.green).opacity(0.11), in: Capsule())
                     }
-                    Text("匹配 \(entries.count) 条 · 保留最近 \(AppStore.logLimit) 条")
-                        .font(.caption)
+                    Text("匹配 \(entries.count) 条  ·  保留最近 \(AppStore.logLimit) 条")
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             } controls: {
-                TextField("过滤日志关键字…", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .frame(width: 190)
-                    .glassEffect(.regular, in: Capsule())
+                WorkspaceSearch(
+                    query: $searchText,
+                    prompt: "过滤日志关键字",
+                    width: 196,
+                    focusTrigger: store.searchFocusTrigger
+                )
 
                 Picker("级别", selection: $store.logLevelFilter) {
                     ForEach(LogLevel.allCases) { level in
@@ -64,41 +57,49 @@ struct LogsView: View {
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
-                .frame(width: 112)
+                .frame(width: 100)
                 .help("日志级别")
 
                 Toggle("跟随最新", isOn: $autoScroll)
                     .toggleStyle(.checkbox)
-                    .font(.caption)
+                    .font(.callout)
 
                 Button {
-                    withAnimation(Motion.snappy) {
-                        store.isLogsPaused.toggle()
-                    }
+                    store.isLogsPaused.toggle()
                 } label: {
-                    Label {
-                        Text(store.isLogsPaused ? "继续" : "暂停")
-                    } icon: {
-                        Image(systemName: store.isLogsPaused ? "play.fill" : "pause.fill")
-                            .contentTransition(.symbolEffect(.replace))
-                    }
+                    Label(
+                        store.isLogsPaused ? "继续" : "暂停",
+                        systemImage: store.isLogsPaused ? "play.fill" : "pause.fill"
+                    )
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
 
                 Button {
-                    withAnimation(Motion.morph) {
-                        store.clearLogs()
-                    }
+                    let lines = entries.map { "\($0.timeText) [\($0.level.uppercased())] \($0.payload)" }.joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(lines, forType: .string)
+                    store.showToast("已复制 \(entries.count) 条日志")
                 } label: {
-                    Label("清空", systemImage: "trash")
+                    Image(systemName: "doc.on.doc")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
+                .disabled(entries.isEmpty)
+                .help("复制当前显示的日志")
+
+                Button {
+                    store.clearLogs()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.bordered)
+                .disabled(store.logs.isEmpty)
+                .help("清空日志")
             }
             .padding(.horizontal, 22)
             .padding(.top, 18)
             .padding(.bottom, 12)
 
-            GlassCard(cornerRadius: 20, padding: 12) {
+            GlassCard(cornerRadius: 14, padding: 10) {
                 if entries.isEmpty {
                     ContentUnavailableView(
                         searchText.isEmpty ? (store.isLogsPaused ? "已暂停日志" : "等待内核日志输出…") : "没有匹配的日志",
@@ -109,15 +110,15 @@ struct LogsView: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 5) {
+                            LazyVStack(alignment: .leading, spacing: 4) {
                                 ForEach(entries) { entry in
                                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text(verbatim: Self.timeFormatter.string(from: entry.timestamp))
+                                        Text(verbatim: entry.timeText)
                                             .font(.system(size: 11, design: .monospaced))
                                             .foregroundStyle(.tertiary)
 
                                         ProtocolTag(text: entry.level.uppercased(), color: levelColor(entry.level))
-                                            .frame(width: 75, alignment: .leading)
+                                            .frame(width: 68, alignment: .leading)
 
                                         Text(verbatim: entry.payload)
                                             .font(.system(size: 12, design: .monospaced))
@@ -147,8 +148,8 @@ struct LogsView: View {
         switch level.lowercased() {
         case "error": return .red
         case "warning", "warn": return .orange
-        case "debug": return .purple
-        default: return .cyan
+        case "debug": return .indigo
+        default: return .blue
         }
     }
 }

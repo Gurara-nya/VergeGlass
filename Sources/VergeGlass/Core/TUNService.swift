@@ -132,20 +132,60 @@ private final class EventReceiver: NSObject, HelperEvents, @unchecked Sendable {
     }
 }
 
+private final class ContinuationOnce<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+
+    init(_ continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: T) {
+        let cont = lock.withLock { () -> CheckedContinuation<T, Error>? in
+            let current = continuation
+            continuation = nil
+            return current
+        }
+        cont?.resume(returning: value)
+    }
+
+    func resume(throwing error: Error) {
+        let cont = lock.withLock { () -> CheckedContinuation<T, Error>? in
+            let current = continuation
+            continuation = nil
+            return current
+        }
+        cont?.resume(throwing: error)
+    }
+}
+
 final class TUNChannel: @unchecked Sendable {
     private let connection: NSXPCConnection
     private let receiver = EventReceiver()
+    private let stateLock = NSLock()
+    private var alive = true
+
+    var isAlive: Bool {
+        stateLock.withLock { alive }
+    }
 
     init() {
         connection = NSXPCConnection(machServiceName: HelperPaths.label, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: HelperService.self)
         connection.exportedInterface = NSXPCInterface(with: HelperEvents.self)
         connection.exportedObject = receiver
+        let markDead: @Sendable () -> Void = { [stateLock, weak self] in
+            stateLock.withLock { self?.alive = false }
+        }
         connection.interruptionHandler = { [receiver, weak connection] in
+            markDead()
             receiver.finish()
             connection?.invalidate()
         }
-        connection.invalidationHandler = { [receiver] in receiver.finish() }
+        connection.invalidationHandler = { [receiver] in
+            markDead()
+            receiver.finish()
+        }
         connection.resume()
     }
 
@@ -155,22 +195,34 @@ final class TUNChannel: @unchecked Sendable {
         _ = try await channel.request(HelperMessage(action: .ping))
     }
 
-    deinit { connection.invalidate() }
-    func close() { connection.invalidate() }
+    deinit {
+        stateLock.withLock { alive = false }
+        connection.invalidate()
+    }
+
+    func close() {
+        stateLock.withLock { alive = false }
+        connection.invalidate()
+    }
 
     func request(_ message: HelperMessage) async throws -> Data {
+        guard isAlive else {
+            throw CoreClientError.connectionFailed("TUN 服务连接已断开。")
+        }
         let data = try JSONEncoder().encode(message)
         return try await withCheckedThrowingContinuation { continuation in
-            let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
-                continuation.resume(throwing: RuntimeFailure("无法连接 TUN 服务，请在设置中重新授权服务。"))
+            let once = ContinuationOnce(continuation)
+            let proxy = connection.remoteObjectProxyWithErrorHandler { [weak self] _ in
+                self?.stateLock.withLock { self?.alive = false }
+                once.resume(throwing: RuntimeFailure("无法连接 TUN 服务，请在设置中重新授权服务。"))
             }
             guard let service = proxy as? HelperService else {
-                continuation.resume(throwing: CoreClientError.connectionFailed("TUN 服务不可用。"))
+                once.resume(throwing: CoreClientError.connectionFailed("TUN 服务不可用。"))
                 return
             }
             service.perform(data) { body, reason in
-                if let body { continuation.resume(returning: body) }
-                else { continuation.resume(throwing: RuntimeFailure(reason ?? "TUN 服务出错。")) }
+                if let body { once.resume(returning: body) }
+                else { once.resume(throwing: RuntimeFailure(reason ?? "TUN 服务出错。")) }
             }
         }
     }

@@ -55,6 +55,14 @@ public struct SystemProxyController: Sendable {
         "fe80::/10"
     ]
 
+    private static let storeLock = NSLock()
+    private static nonisolated(unsafe) let sharedDynamicStore: SCDynamicStore? = SCDynamicStoreCreate(
+        nil,
+        "VergeGlass" as CFString,
+        nil,
+        nil
+    )
+
     public init() {}
 
     /// Fast, zero-subprocess snapshot of live macOS proxy configuration.
@@ -87,6 +95,15 @@ public struct SystemProxyController: Sendable {
         )
     }
 
+    /// Off-main-thread snapshot so periodic health checks never stall UI rendering on configd IPC.
+    public func readStatusAsync() async -> SystemProxyStatus {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: readStatus())
+            }
+        }
+    }
+
     public func setEnabled(_ enabled: Bool, host: String = "127.0.0.1", port: Int) async throws -> SystemProxyStatus {
         let services = try await targetNetworkServices()
         guard !services.isEmpty else {
@@ -117,21 +134,25 @@ public struct SystemProxyController: Sendable {
     // MARK: - Active Network Service Resolution
 
     private func resolvePrimaryInterfaceName() -> String? {
-        guard let store = SCDynamicStoreCreate(nil, "VergeGlass" as CFString, nil, nil),
-              let ipv4 = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any] else {
-            return nil
+        Self.storeLock.withLock {
+            guard let store = Self.sharedDynamicStore,
+                  let ipv4 = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any] else {
+                return nil
+            }
+            return ipv4["PrimaryInterface"] as? String
         }
-        return ipv4["PrimaryInterface"] as? String
     }
 
     private func resolvePrimaryServiceNameFast() -> String? {
-        guard let store = SCDynamicStoreCreate(nil, "VergeGlass" as CFString, nil, nil),
-              let ipv4 = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
-              let serviceID = ipv4["PrimaryService"] as? String,
-              let setup = SCDynamicStoreCopyValue(store, "Setup:/Network/Service/\(serviceID)" as CFString) as? [String: Any] else {
-            return nil
+        Self.storeLock.withLock {
+            guard let store = Self.sharedDynamicStore,
+                  let ipv4 = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+                  let serviceID = ipv4["PrimaryService"] as? String,
+                  let setup = SCDynamicStoreCopyValue(store, "Setup:/Network/Service/\(serviceID)" as CFString) as? [String: Any] else {
+                return nil
+            }
+            return setup["UserDefinedName"] as? String
         }
-        return setup["UserDefinedName"] as? String
     }
 
     private func targetNetworkServices() async throws -> [String] {

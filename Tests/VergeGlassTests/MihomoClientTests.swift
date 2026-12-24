@@ -31,6 +31,74 @@ struct MihomoClientTests {
         #expect(!encoded.contains("+"))
     }
 
+    @Test("HTTP controller host formatter strips schemes and brackets bare IPv6")
+    func testHTTPHostFormatting() {
+        #expect(MihomoClient.formatHTTPHost("http://127.0.0.1/") == "127.0.0.1")
+        #expect(MihomoClient.formatHTTPHost("https://localhost/api") == "localhost")
+        #expect(MihomoClient.formatHTTPHost("::1") == "[::1]")
+        #expect(MihomoClient.formatHTTPHost("[::1]") == "[::1]")
+    }
+
+    @Test("RulesResponse assigns sequential indices and distinct integer IDs when index is omitted")
+    func testRulesSequentialIndices() throws {
+        let json = """
+        {
+          "rules": [
+            {"type": "DomainSuffix", "payload": "google.com", "proxy": "Proxy"},
+            {"type": "DomainSuffix", "payload": "google.com", "proxy": "Proxy"},
+            {"type": "Match", "payload": "", "proxy": "DIRECT"}
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(RulesResponse.self, from: Data(json.utf8))
+        #expect(decoded.rules.count == 3)
+        #expect(decoded.rules.map(\.id) == [0, 1, 2])
+        #expect(decoded.rules.map(\.index) == [0, 1, 2])
+    }
+
+    @Test("ProfileManager safely quotes special YAML names so Yams standalone loader never fails")
+    func testProfileSpecialYAMLNamesRoundTrip() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vergeglass-yamlquote-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir.appendingPathComponent("profiles"), withIntermediateDirectories: true)
+
+        try """
+        current: R1
+        items:
+        - uid: R1
+          type: remote
+          name: Demo
+          file: R1.yaml
+          url: https://example.com/sub
+          updated: 1700000001
+          option:
+            update_interval: 60
+            allow_auto_update: true
+        """.write(to: tmpDir.appendingPathComponent("profiles.yaml"), atomically: true, encoding: .utf8)
+        try "proxies:\n  - name: HK-01\n    type: ss\nrules:\n  - MATCH,DIRECT\n"
+            .write(to: tmpDir.appendingPathComponent("profiles/R1.yaml"), atomically: true, encoding: .utf8)
+
+        let manager = ProfileManager(baseDirectory: tmpDir)
+        let trickyName = "[主力] 香港 \"高速\" *备用 #1:"
+        _ = try await manager.editProfile(
+            uid: "R1",
+            name: trickyName,
+            url: "https://example.com/sub?token=1#frag",
+            updateIntervalMinutes: 60,
+            allowAutoUpdate: true,
+            useProxyForUpdate: false
+        )
+
+        let reloaded = await manager.loadProfiles()
+        #expect(reloaded.profiles.first?.name == trickyName)
+        #expect(reloaded.profiles.first?.url == "https://example.com/sub?token=1#frag")
+
+        // Ensure strict Yams parser in standaloneProfile reads profiles.yaml cleanly
+        let standaloneData = try await manager.standaloneProfile(uid: "R1", current: nil)
+        #expect(!standaloneData.isEmpty)
+    }
+
     @Test("Byte formatters produce clean human-readable output")
     func testByteFormatters() {
         #expect(ByteFormat.speed(0) == "0 B/s")

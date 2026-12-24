@@ -135,8 +135,9 @@ public final class MihomoClient: ProxyCoreClient, Sendable {
             return response.body
 
         case .http(let host, let port, let secret):
-            guard let url = URL(string: "http://\(host):\(port)\(path)") else {
-                throw CoreClientError.connectionFailed("Invalid URL: http://\(host):\(port)\(path)")
+            let formattedHost = Self.formatHTTPHost(host)
+            guard let url = URL(string: "http://\(formattedHost):\(port)\(path)") else {
+                throw CoreClientError.connectionFailed("Invalid URL: http://\(formattedHost):\(port)\(path)")
             }
             var req = URLRequest(url: url, timeoutInterval: timeoutSeconds)
             req.httpMethod = method
@@ -188,9 +189,10 @@ public final class MihomoClient: ProxyCoreClient, Sendable {
             }
 
         case .http(let host, let port, let secret):
+            let formattedHost = Self.formatHTTPHost(host)
             return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(512)) { continuation in
                 let task = Task {
-                    guard let url = URL(string: "http://\(host):\(port)\(path)") else {
+                    guard let url = URL(string: "http://\(formattedHost):\(port)\(path)") else {
                         continuation.finish(throwing: CoreClientError.connectionFailed("Invalid stream URL"))
                         return
                     }
@@ -229,6 +231,22 @@ public final class MihomoClient: ProxyCoreClient, Sendable {
         } catch {
             throw CoreClientError.invalidResponse(error.localizedDescription)
         }
+    }
+
+    static func formatHTTPHost(_ rawHost: String) -> String {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if host.lowercased().hasPrefix("http://") {
+            host = String(host.dropFirst(7))
+        } else if host.lowercased().hasPrefix("https://") {
+            host = String(host.dropFirst(8))
+        }
+        if let slash = host.firstIndex(of: "/") {
+            host = String(host[..<slash])
+        }
+        if host.contains(":") && !host.hasPrefix("[") && !host.hasSuffix("]") {
+            return "[\(host)]"
+        }
+        return host
     }
 
     static func encodePathSegment(_ segment: String) -> String {

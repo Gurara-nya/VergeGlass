@@ -58,6 +58,18 @@ enum RuntimeConfig {
             dns["nameserver"] = ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"]
         }
         cfg["dns"] = dns
+        if enabled && cfg["sniffer"] == nil {
+            cfg["sniffer"] = [
+                "enable": true,
+                "parse-pure-ip": true,
+                "override-destination": false,
+                "sniff": [
+                    "TLS": ["ports": [443, 8443]],
+                    "HTTP": ["ports": [80, 8080]]
+                ],
+                "skip-domain": ["Mijia Cloud", "+.push.apple.com"]
+            ] as Object
+        }
         let old = cfg["tun"] as? Object ?? [:]
         let allowed = ["route-exclude-address", "inet4-route-exclude-address", "inet6-route-exclude-address",
                        "exclude-interface", "udp-timeout", "strict-route", "endpoint-independent-nat"]

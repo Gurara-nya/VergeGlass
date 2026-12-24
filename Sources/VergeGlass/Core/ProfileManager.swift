@@ -136,6 +136,7 @@ public enum ProfileManagerError: LocalizedError, Sendable {
 public actor ProfileManager {
     public let baseDirectory: URL
     private let fm = FileManager.default
+    private var nodeCountCache: [String: (modTime: TimeInterval, size: Int64, count: Int)] = [:]
 
     public static var defaultClashVergeDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -172,13 +173,30 @@ public actor ProfileManager {
             guard let parsed = parseProfileItem(item.rawLines) else { continue }
             var enriched = parsed
             let filePath = profilesDirURL.appendingPathComponent(parsed.file)
-            if let text = try? String(contentsOf: filePath, encoding: .utf8) {
-                enriched.nodeCount = YAMLConfigMerger.countProxies(in: text)
-            }
+            enriched.nodeCount = cachedNodeCount(for: filePath, key: parsed.file)
             result.append(enriched)
         }
 
         return ProfilesSnapshot(currentUID: doc.currentUID, profiles: result)
+    }
+
+    private func cachedNodeCount(for fileURL: URL, key: String) -> Int? {
+        guard let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
+              let modDate = attrs[.modificationDate] as? Date,
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value else {
+            nodeCountCache.removeValue(forKey: key)
+            return nil
+        }
+        let modTime = modDate.timeIntervalSince1970
+        if let hit = nodeCountCache[key], hit.modTime == modTime, hit.size == fileSize {
+            return hit.count
+        }
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else {
+            return nil
+        }
+        let count = YAMLConfigMerger.countProxies(in: text)
+        nodeCountCache[key] = (modTime, fileSize, count)
+        return count
     }
 
     // MARK: - Import / Create / Update / Edit / Delete
@@ -218,7 +236,7 @@ public actor ProfileManager {
             return url.host ?? "新订阅"
         }()
 
-        let interval = max(15, updateIntervalMinutes)
+        let interval = max(15, updateIntervalMinutes > 0 ? updateIntervalMinutes : (fetched.suggestedIntervalMinutes ?? 1440))
         let now = Date()
         let profile = SubscriptionProfile(
             uid: uid,
@@ -779,25 +797,75 @@ public actor ProfileManager {
 
     private func unquoteYAML(_ raw: String) -> String {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.count >= 2 {
-            if (t.hasPrefix("\"") && t.hasSuffix("\"")) || (t.hasPrefix("'") && t.hasSuffix("'")) {
-                return String(t.dropFirst().dropLast())
+        guard t.count >= 2 else { return t }
+        if t.hasPrefix("\"") && t.hasSuffix("\"") {
+            let inner = t.dropFirst().dropLast()
+            var result = ""
+            result.reserveCapacity(inner.count)
+            var escaping = false
+            for ch in inner {
+                if escaping {
+                    switch ch {
+                    case "n": result.append("\n")
+                    case "r": result.append("\r")
+                    case "t": result.append("\t")
+                    case "\"": result.append("\"")
+                    case "\\": result.append("\\")
+                    default:
+                        result.append("\\")
+                        result.append(ch)
+                    }
+                    escaping = false
+                } else if ch == "\\" {
+                    escaping = true
+                } else {
+                    result.append(ch)
+                }
             }
+            if escaping { result.append("\\") }
+            return result
+        }
+        if t.hasPrefix("'") && t.hasSuffix("'") {
+            return String(t.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
         }
         return t
     }
 
+    private static let yamlReservedScalars: Set<String> = [
+        "null", "~", "true", "false", "yes", "no", "on", "off"
+    ]
+    private static let yamlLeadingIndicators: Set<Character> = [
+        "-", "?", ":", ",", "[", "]", "{", "}", "#", "&", "*", "!", "|", ">", "'", "\"", "%", "@", "`"
+    ]
+
     private func quoteYAMLIfNeeded(_ value: String) -> String {
-        let needsQuotes = value.contains(": ")
+        let lower = value.lowercased()
+        let needsQuotes = value.isEmpty
+            || Self.yamlReservedScalars.contains(lower)
+            || Int64(value) != nil
+            || Double(value) != nil
+            || value.first?.isWhitespace == true
+            || value.last?.isWhitespace == true
+            || (value.first.map { Self.yamlLeadingIndicators.contains($0) } ?? false)
+            || value.hasSuffix(":")
+            || value.contains(": ")
             || value.contains("#")
-            || value.hasPrefix(" ")
-            || value.hasSuffix(" ")
-            || value.hasPrefix("'")
-            || value.hasPrefix("\"")
+            || value.contains("\"")
+            || value.contains("'")
+            || value.contains("[")
+            || value.contains("]")
+            || value.contains("{")
+            || value.contains("}")
             || value.contains("\n")
+            || value.contains("\r")
+            || value.contains("\t")
         guard needsQuotes else { return value }
-        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\")
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\t", with: "\\t")
         return "\"\(escaped)\""
     }
 

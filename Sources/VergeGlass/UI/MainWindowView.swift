@@ -4,20 +4,19 @@ struct MainWindowView: View {
     @Bindable var store: AppStore
     @ViewState private var refreshSpinCount = 0
     @ReducedMotion private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack(alignment: .bottom) {
             NavigationSplitView {
                 sidebar
-                    .navigationSplitViewColumnWidth(min: 182, ideal: 208, max: 246)
+                    .navigationSplitViewColumnWidth(min: 182, ideal: 204, max: 240)
             } detail: {
                 ZStack {
+                    AmbientGlassBackdrop()
                     detailContent
                         .id(store.selectedDestination)
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .offset(y: reduceMotion ? 0 : 5)),
-                            removal: .opacity
-                        ))
+                        .transition(.opacity)
                 }
                 .animation(reduceMotion ? nil : Motion.page, value: store.selectedDestination)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -26,12 +25,11 @@ struct MainWindowView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
-                        withAnimation(Motion.bouncy) {
+                        withAnimation(Motion.snappy) {
                             store.showFloatingHUD.toggle()
                         }
                     } label: {
                         Image(systemName: store.showFloatingHUD ? "pip.fill" : "pip")
-                            .symbolEffect(.bounce, value: store.showFloatingHUD)
                     }
                     .help(store.showFloatingHUD ? "隐藏悬浮网速胶囊 (⌘⇧H)" : "显示悬浮网速胶囊 (⌘⇧H)")
 
@@ -48,41 +46,25 @@ struct MainWindowView: View {
             }
 
             if let toast = store.toastMessage {
-                Button {
+                ToastBanner(message: toast, dark: scheme == .dark) {
                     withAnimation(Motion.snappy) {
                         store.toastMessage = nil
                     }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "sparkles")
-                            .foregroundStyle(Color.accentColor)
-                            .symbolEffect(.bounce, value: toast)
-                        Text(toast)
-                            .font(.subheadline.weight(.medium))
-                            .contentTransition(.interpolate)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .glassEffect(.regular.tint(.accentColor.opacity(0.18)).interactive(), in: Capsule())
-                    .glassEffectTransition(.materialize)
-                    .shadow(color: .black.opacity(0.14), radius: 16, y: 6)
                 }
-                .buttonStyle(TactileCardButtonStyle())
-                .padding(.bottom, 18)
+                .padding(.bottom, 16)
                 .transition(
                     .asymmetric(
-                        insertion: .move(edge: .bottom).combined(with: .scale(scale: 0.88)).combined(with: .opacity),
-                        removal: .move(edge: .bottom).combined(with: .scale(scale: 0.92)).combined(with: .opacity)
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .opacity
                     )
                 )
             }
         }
-        .background { AmbientGlassBackdrop() }
         .background { WindowVisibilityReader(store: store) }
         .onDisappear { store.setMainWindowVisible(false) }
         .animation(Motion.snappy, value: store.toastMessage)
         .respectMotionPreference()
-        .frame(minWidth: 920, minHeight: 630)
+        .frame(minWidth: 920, minHeight: 620)
     }
 
     // MARK: - Sidebar
@@ -98,7 +80,7 @@ struct MainWindowView: View {
                 }
             )) {
                 Section("监控与控制") {
-                    ForEach([SidebarDestination.overview, .proxies, .subscriptions, .apps, .connections]) { item in
+                    ForEach([SidebarDestination.overview, .proxies, .watchlist, .subscriptions, .apps, .connections]) { item in
                         SidebarRowView(item: item, store: store)
                             .tag(item)
                     }
@@ -112,11 +94,11 @@ struct MainWindowView: View {
                 }
             }
             .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
 
             SidebarLiveFooter(store: store)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+                .padding(.top, 4)
         }
     }
 
@@ -124,7 +106,10 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private var detailContent: some View {
-        if case .disconnected(let reason) = store.connectionState, store.selectedDestination != .settings, store.selectedDestination != .subscriptions {
+        if case .disconnected(let reason) = store.connectionState,
+           store.selectedDestination != .settings,
+           store.selectedDestination != .subscriptions,
+           store.selectedDestination != .watchlist {
             disconnectedOverlay(reason: reason)
         } else {
             switch store.selectedDestination {
@@ -132,6 +117,8 @@ struct MainWindowView: View {
                 OverviewView(store: store)
             case .proxies:
                 ProxiesView(store: store)
+            case .watchlist:
+                WatchlistView(store: store)
             case .subscriptions:
                 SubscriptionsView(store: store)
             case .apps:
@@ -149,16 +136,15 @@ struct MainWindowView: View {
     }
 
     private func disconnectedOverlay(reason: String) -> some View {
-        VStack(spacing: 18) {
-            GlassCard(cornerRadius: 26, padding: 28) {
-                VStack(spacing: 14) {
-                    Image(systemName: "bolt.horizontal.icloud")
-                        .font(.system(size: 40))
+        VStack(spacing: 16) {
+            GlassCard(cornerRadius: 18, padding: 28) {
+                VStack(spacing: 12) {
+                    Image(systemName: "bolt.horizontal.circle")
+                        .font(.system(size: 36, weight: .medium))
                         .foregroundStyle(.orange)
-                        .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
 
                     Text(store.standalone ? "内置内核暂不可用" : "等待连接外部内核")
-                        .font(.title2.weight(.bold))
+                        .font(.title3.weight(.semibold))
 
                     Text(reason)
                         .font(.callout)
@@ -172,22 +158,57 @@ struct MainWindowView: View {
                         } label: {
                             Label("立即重连", systemImage: "arrow.clockwise")
                         }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.borderedProminent)
 
                         Button {
-                            withAnimation(Motion.morph) {
-                                store.selectedDestination = .settings
-                            }
+                            store.selectedDestination = .settings
                         } label: {
                             Label("检查后端设置", systemImage: "slider.horizontal.3")
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                     }
                     .padding(.top, 4)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ToastBanner: View {
+    let message: String
+    let dark: Bool
+    let onDismiss: () -> Void
+
+    private var isWarning: Bool {
+        message.contains("失败") || message.contains("错误") || message.contains("未") || message.contains("无法")
+    }
+
+    var body: some View {
+        Button(action: onDismiss) {
+            HStack(spacing: 8) {
+                Image(systemName: isWarning ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(isWarning ? Color.orange : Color.accentColor)
+                Text(message)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(
+                dark ? Color(red: 0.17, green: 0.18, blue: 0.20) : Color.white,
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                    lineWidth: 1
+                )
+            }
+            .shadow(color: .black.opacity(dark ? 0.35 : 0.12), radius: 10, y: 4)
+        }
+        .buttonStyle(TactileCardButtonStyle())
     }
 }
 
@@ -211,7 +232,10 @@ private struct WindowVisibilityReader: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
-            guard let window else { return }
+            guard let window else {
+                store?.setMainWindowVisible(false)
+                return
+            }
             NotificationCenter.default.addObserver(
                 self, selector: #selector(visibilityChanged),
                 name: NSWindow.didChangeOcclusionStateNotification, object: window
@@ -223,6 +247,10 @@ private struct WindowVisibilityReader: NSViewRepresentable {
             guard let window else { return }
             store?.setMainWindowVisible(window.occlusionState.contains(.visible))
         }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
     }
 }
 
@@ -231,78 +259,77 @@ private struct SidebarRowView: View {
     let store: AppStore
 
     var body: some View {
-        let isSelected = store.selectedDestination == item
         HStack {
-            Label {
-                Text(item.title)
-            } icon: {
-                Image(systemName: item.symbolName)
-                    .symbolEffect(.bounce, options: .speed(1.35), value: isSelected)
-            }
+            Label(item.title, systemImage: item.symbolName)
             Spacer()
             if item == .connections && !store.liveConnections.isEmpty {
-                Text(verbatim: "\(store.liveConnections.count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.primary.opacity(0.08), in: Capsule())
+                badge("\(store.liveConnections.count)")
+            } else if item == .watchlist && !store.nodeMonitor.followed.isEmpty {
+                badge("\(store.nodeMonitor.followed.count)")
             } else if item == .subscriptions && !store.profiles.isEmpty {
-                Text(verbatim: "\(store.profiles.count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                badge("\(store.profiles.count)")
             } else if item == .apps && !store.appTrafficSummaries.isEmpty {
-                Text(verbatim: "\(store.appTrafficSummaries.count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                badge("\(store.appTrafficSummaries.count)")
             }
         }
+    }
+
+    private func badge(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.caption2.weight(.medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(.primary.opacity(0.07), in: Capsule())
     }
 }
 
 private struct SidebarLiveFooter: View {
     let store: AppStore
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         Button {
-            withAnimation(Motion.morph) {
-                store.selectedDestination = .overview
-            }
+            store.selectedDestination = .overview
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 5) {
                     LivePulseDot(
                         state: store.connectionState,
                         activityLevel: store.trafficActivityLevel,
-                        size: 6
+                        size: 5.5
                     )
                     Text(verbatim: store.coreVersion?.version ?? "连接中…")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .font(.caption2.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Spacer()
                     Text(store.currentMode.localizedTitle)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
-                        .contentTransition(.interpolate)
                 }
 
-                MiniTrafficSparkline(samples: store.trafficHistory)
-                    .frame(height: 30)
+                MiniTrafficSparkline(samples: store.trafficHistory, showGlowingTip: false)
+                    .frame(height: 24)
 
                 HStack {
-                    Label(ByteFormat.compactSpeed(store.currentDownSpeed), systemImage: "arrow.down")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.cyan)
+                    Text(verbatim: "↓ \(ByteFormat.compactSpeed(store.currentDownSpeed))")
+                        .foregroundStyle(AppPalette.download)
                     Spacer()
-                    Label(ByteFormat.compactSpeed(store.currentUpSpeed), systemImage: "arrow.up")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.indigo)
+                    Text(verbatim: "↑ \(ByteFormat.compactSpeed(store.currentUpSpeed))")
+                        .foregroundStyle(AppPalette.upload)
                 }
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
             }
-            .padding(11)
-            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(10)
+            .background(dark ? Color.white.opacity(0.045) : Color.black.opacity(0.035), in: shape)
+            .overlay {
+                shape.strokeBorder(dark ? Color.white.opacity(0.07) : Color.black.opacity(0.06), lineWidth: 0.8)
+            }
+            .contentShape(shape)
         }
         .buttonStyle(TactileCardButtonStyle())
-        .tactileGlassHover(hoverScale: 1.018)
     }
 }

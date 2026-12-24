@@ -10,7 +10,7 @@ struct MigrateButton: View {
         } label: {
             Label(store.migrationBusy ? "正在迁移…" : "从 Clash Verge 迁移", systemImage: "square.and.arrow.down")
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.bordered)
         .disabled(!store.canChangeBackend || store.isTunEnabled || !store.canMigrate)
         .help(store.isTunEnabled ? "请先关闭内置 TUN" : "复制订阅和当前配置，原文件保持不变")
         .alert("重新迁移订阅和配置？", isPresented: $replacing) {
@@ -30,7 +30,8 @@ private struct HandoverButton: View {
 
     var body: some View {
         Button("切换至内置 TUN") { confirm = true }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
             .disabled(!store.canChangeBackend || store.currentProfileUID == nil)
             .alert("将 TUN 切换到 VergeGlass？", isPresented: $confirm) {
                 Button("取消", role: .cancel) {}
@@ -46,30 +47,55 @@ struct StandaloneBanner: View {
 
     var body: some View {
         if store.migrationBusy || store.engineBusy || store.isTogglingTun {
-            HStack {
+            HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(store.migrationBusy ? "正在复制订阅并验证配置…" : "正在切换内核服务…").font(.callout)
+                Text(store.migrationBusy ? "正在复制订阅并验证配置…" : "正在切换内核服务…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 Spacer()
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(.primary.opacity(0.04), in: .rect(cornerRadius: 11))
         } else if let error = store.operationError {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 Text(error).font(.callout).lineLimit(3)
                 Spacer()
-                Button("检查设置") { store.selectedDestination = .settings }.buttonStyle(.glass)
+                Button("检查设置") { store.selectedDestination = .settings }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button {
+                    store.dismissOperationError()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("关闭提示")
             }
             .padding(12)
-            .background(.orange.opacity(0.10), in: .rect(cornerRadius: 15))
+            .background(.orange.opacity(0.08), in: .rect(cornerRadius: 11))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(.orange.opacity(0.24), lineWidth: 1)
+            }
         } else if store.currentProfileUID == nil && store.connectionState.isConnected {
             HStack {
                 Label("请选择一份配置以开始代理", systemImage: "tray.and.arrow.down").font(.callout)
                 Spacer()
-                if store.canMigrate { MigrateButton(store: store) }
-                Button("订阅管理") { store.selectedDestination = .subscriptions }.buttonStyle(.glassProminent)
+                if store.canMigrate { MigrateButton(store: store).controlSize(.small) }
+                Button("订阅管理") { store.selectedDestination = .subscriptions }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
             }
             .padding(12)
-            .background(.blue.opacity(0.10), in: .rect(cornerRadius: 15))
+            .background(Color.accentColor.opacity(0.08), in: .rect(cornerRadius: 11))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+            }
         } else if store.otherTunActive && !store.isTunEnabled {
             HStack(spacing: 10) {
                 Image(systemName: "shield.lefthalf.filled").foregroundStyle(.teal)
@@ -81,9 +107,13 @@ struct StandaloneBanner: View {
                 Spacer()
                 HandoverButton(store: store)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(.teal.opacity(0.09), in: .rect(cornerRadius: 15))
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .background(.teal.opacity(0.07), in: .rect(cornerRadius: 11))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(.teal.opacity(0.22), lineWidth: 1)
+            }
         }
     }
 }
@@ -100,7 +130,8 @@ struct StandaloneSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("重启内核") { store.restartBackend() }.buttonStyle(.glass)
+                Button("重启内核") { store.restartBackend() }
+                    .buttonStyle(.bordered)
                     .disabled(!store.canChangeBackend)
             }
             Divider()
@@ -114,7 +145,7 @@ struct StandaloneSettings: View {
                 Button {
                     NSWorkspace.shared.open(StandalonePaths.root)
                 } label: { Image(systemName: "folder") }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 .help("打开独立资料库及迁移备份")
                 if store.canMigrate { MigrateButton(store: store) }
             }
@@ -128,11 +159,11 @@ struct StandaloneSettings: View {
                 Spacer()
                 if store.helperInstalled {
                     Button("移除服务") { Task { await store.manageHelper(remove: true) } }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                         .disabled(store.isTunEnabled || !store.canChangeBackend)
                 }
                 Button(store.helperInstalled ? "修复服务" : "授权安装") { Task { await store.manageHelper() } }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .disabled(store.isTunEnabled || !store.canChangeBackend)
             }
             if store.otherTunActive && !store.isTunEnabled {
@@ -144,7 +175,14 @@ struct StandaloneSettings: View {
                 }
             }
             if let error = store.operationError {
-                Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                HStack {
+                    Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                    Spacer()
+                    Button("清除") { store.dismissOperationError() }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .task { await store.inspectNetwork() }

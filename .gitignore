@@ -18,3 +18,5 @@ clash-verge.yaml
 *.key
 *.p12
 *.mobileprovision
+*.sqlite
+*.sqlite-*

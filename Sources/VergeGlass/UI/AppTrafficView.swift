@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private enum AppTrafficSort: String, CaseIterable, Identifiable {
@@ -16,7 +17,7 @@ struct AppTrafficView: View {
 
     private var filteredApps: [AppTrafficSummary] {
         let base = searchText.isEmpty ? store.appTrafficSummaries : store.appTrafficSummaries.filter { app in
-            return app.processName.localizedCaseInsensitiveContains(searchText)
+            app.processName.localizedCaseInsensitiveContains(searchText)
                 || app.topHosts.contains(where: { $0.localizedCaseInsensitiveContains(searchText) })
                 || app.primaryProxies.contains(where: { $0.localizedCaseInsensitiveContains(searchText) })
         }
@@ -42,21 +43,21 @@ struct AppTrafficView: View {
 
             if apps.isEmpty {
                 ContentUnavailableView(
-                    "暂无应用流量记录",
+                    searchText.isEmpty ? "暂无应用流量记录" : "未找到匹配的应用",
                     systemImage: "square.grid.2x2",
-                    description: Text("当本机应用发起代理或直连请求时，这里会实时按 macOS 进程聚合统计。")
+                    description: Text(searchText.isEmpty ? "当本机应用发起代理或直连请求时，这里会实时按 macOS 进程聚合统计。" : "请尝试调整搜索关键词。")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    LazyVStack(spacing: 10) {
                         ForEach(apps) { app in
                             AppTrafficRowCard(
                                 app: app,
                                 shareRatio: Double(app.totalBytes) / Double(maxBytes),
                                 isExpanded: expandedAppIDs.contains(app.id),
                                 onToggleExpand: {
-                                    withAnimation(Motion.morph) {
+                                    withAnimation(Motion.snappy) {
                                         if expandedAppIDs.contains(app.id) {
                                             expandedAppIDs.remove(app.id)
                                         } else {
@@ -71,34 +72,28 @@ struct AppTrafficView: View {
                                     Task { await store.closeConnection(id: connID) }
                                 }
                             )
-                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
                         }
                     }
-                    .animation(Motion.list, value: sortMode)
                     .padding(.horizontal, 22)
                     .padding(.bottom, 24)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
     }
 
     private var headerBar: some View {
         PageHeader {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("应用流量监控")
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
-                AppTrafficSummaryLine(store: store)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
+            WorkspaceTitle(
+                title: "应用流量",
+                detail: "\(store.appTrafficSummaries.count) 个活跃进程  ·  \(store.liveConnections.count) 条连接  ·  ↓ \(ByteFormat.speed(store.currentDownSpeed)) / ↑ \(ByteFormat.speed(store.currentUpSpeed))"
+            )
         } controls: {
-            TextField("搜索进程 / 域名 / 出口…", text: $searchText)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .frame(width: 200)
-                .glassEffect(.regular, in: Capsule())
+            WorkspaceSearch(
+                query: $searchText,
+                prompt: "搜索进程 / 域名 / 出口",
+                width: 212,
+                focusTrigger: store.searchFocusTrigger
+            )
 
             Picker("排序", selection: $sortMode) {
                 ForEach(AppTrafficSort.allCases) { mode in
@@ -107,26 +102,19 @@ struct AppTrafficView: View {
             }
             .pickerStyle(.menu)
             .labelsHidden()
-            .frame(width: 112)
+            .frame(width: 108)
             .help("排序方式")
-        }
-    }
-}
 
-private struct AppTrafficSummaryLine: View {
-    let store: AppStore
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text("\(store.appTrafficSummaries.count) 个活跃进程")
-            Text("·")
-            Text("\(store.liveConnections.count) 条连接")
-            Text("·")
-            Text("↓ \(ByteFormat.speed(store.currentDownSpeed))")
-                .foregroundStyle(.cyan)
-            Text("/")
-            Text("↑ \(ByteFormat.speed(store.currentUpSpeed))")
-                .foregroundStyle(.indigo)
+            Button {
+                store.isConnectionsPaused.toggle()
+            } label: {
+                Label(
+                    store.isConnectionsPaused ? "继续" : "暂停",
+                    systemImage: store.isConnectionsPaused ? "play.fill" : "pause.fill"
+                )
+            }
+            .buttonStyle(.bordered)
+            .help(store.isConnectionsPaused ? "恢复实时刷新" : "暂停列表刷新以便排查连接")
         }
     }
 }
@@ -139,30 +127,27 @@ private struct AppTrafficRowCard: View {
     let onKillAppConnections: () -> Void
     let onKillConnection: (String) -> Void
 
-    @ViewState private var isHovering = false
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        VStack(alignment: .leading, spacing: 12) {
+        let clampedShare = min(max(shareRatio, 0.015), 1.0)
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Image(nsImage: AppIconCache.shared.icon(for: app.processPath, processName: app.processName))
                     .resizable()
-                    .frame(width: 34, height: 34)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .shadow(color: .black.opacity(0.1), radius: 3, y: 1)
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Text(app.processName)
-                            .help(app.processName)
-                            .font(.headline)
+                            .help(app.processPath ?? app.processName)
+                            .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
 
-                        ProtocolTag(text: "\(app.connectionCount) 连接", color: .blue).fixedSize()
+                        ProtocolTag(text: "\(app.connectionCount) 连接", color: .secondary).fixedSize()
 
                         ForEach(app.primaryProxies, id: \.self) { proxy in
-                            ProtocolTag(text: proxy, color: proxy == "DIRECT" ? .green : .purple)
-                                .frame(maxWidth: 125, alignment: .leading)
+                            ProtocolTag(text: proxy, color: proxy == "DIRECT" ? .green : .accentColor)
+                                .frame(maxWidth: 130, alignment: .leading)
                         }
                     }
 
@@ -176,16 +161,14 @@ private struct AppTrafficRowCard: View {
 
                 Spacer()
 
-                VStack(alignment: .trailing, spacing: 3) {
+                VStack(alignment: .trailing, spacing: 2) {
                     HStack(spacing: 10) {
-                        Label(ByteFormat.speed(app.downSpeed), systemImage: "arrow.down")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(app.downSpeed > 0 ? .cyan : .secondary)
-
-                        Label(ByteFormat.speed(app.upSpeed), systemImage: "arrow.up")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(app.upSpeed > 0 ? .indigo : .secondary)
+                        Text("↓ \(ByteFormat.speed(app.downSpeed))")
+                            .foregroundStyle(app.downSpeed > 0 ? AppPalette.download : .secondary)
+                        Text("↑ \(ByteFormat.speed(app.upSpeed))")
+                            .foregroundStyle(app.upSpeed > 0 ? AppPalette.upload : .secondary)
                     }
+                    .font(.callout.weight(.semibold).monospacedDigit())
 
                     Text("累计 ↓ \(ByteFormat.bytes(app.downloadTotal))  ↑ \(ByteFormat.bytes(app.uploadTotal))")
                         .font(.caption2.monospacedDigit())
@@ -195,54 +178,46 @@ private struct AppTrafficRowCard: View {
 
                 HStack(spacing: 6) {
                     Button(role: .destructive, action: onKillAppConnections) {
-                        Image(systemName: "xmark.circle")
-                            .font(.body)
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                     .help("断开该应用的全部连接")
 
                     Button(action: onToggleExpand) {
                         Image(systemName: "chevron.down")
-                            .font(.caption.weight(.bold))
+                            .font(.caption.weight(.semibold))
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                     .accessibilityLabel(isExpanded ? "收起连接" : "展开连接")
                 }
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: onToggleExpand)
 
-            // Smooth animated proportional bandwidth bar
-            GeometryReader { geo in
-                let barWidth = max(6, geo.size.width * min(max(shareRatio, 0.02), 1.0))
-                ZStack(alignment: .leading) {
+            Capsule()
+                .fill(.primary.opacity(0.06))
+                .frame(height: 4)
+                .overlay(alignment: .leading) {
                     Capsule()
-                        .fill(.primary.opacity(0.08))
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: app.totalSpeed > 0 ? [.cyan, .blue, .indigo] : [.cyan.opacity(0.65), .indigo.opacity(0.65)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: barWidth)
-                        .shadow(color: app.totalSpeed > 0 ? .cyan.opacity(0.45) : .clear, radius: 4)
-                        .animation(Motion.list, value: Int(shareRatio * 100))
+                        .fill(app.totalSpeed > 0 ? AppPalette.download : AppPalette.download.opacity(0.45))
+                        .scaleEffect(x: clampedShare, y: 1, anchor: .leading)
                 }
-            }
-            .frame(height: 4.5)
+                .clipShape(Capsule())
 
             if isExpanded {
-                VStack(spacing: 6) {
-                    Divider().opacity(0.3).padding(.bottom, 2)
+                VStack(spacing: 5) {
+                    Divider().opacity(0.35).padding(.bottom, 2)
 
-                    ForEach(app.connections.prefix(20)) { row in
+                    ForEach(app.connections.prefix(25)) { row in
                         HStack(spacing: 10) {
                             Text(row.connection.displayHost)
                                 .font(.caption.weight(.medium))
                                 .lineLimit(1)
+                                .truncationMode(.middle)
 
                             if let port = row.connection.metadata.destinationPort, !port.isEmpty {
                                 Text(":\(port)")
@@ -253,7 +228,10 @@ private struct AppTrafficRowCard: View {
                             Spacer()
 
                             ProtocolTag(text: row.connection.rule, color: .secondary)
-                            ProtocolTag(text: row.connection.exitProxy, color: .accentColor)
+                            ProtocolTag(
+                                text: row.connection.exitProxy,
+                                color: row.connection.exitProxy == "DIRECT" ? .green : .accentColor
+                            )
 
                             Text("↓ \(ByteFormat.bytes(row.connection.download))")
                                 .font(.caption2.monospacedDigit())
@@ -268,22 +246,30 @@ private struct AppTrafficRowCard: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
+                            .help("断开此连接")
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(16)
-        .background(.primary.opacity(isHovering ? 0.095 : 0.055), in: shape)
-        .clipShape(shape)
-        .animation(Motion.hover, value: isHovering)
-        .animation(Motion.morph, value: isExpanded)
-        .onHover { hovering in
-            isHovering = hovering
+        .padding(14)
+        .modifier(WorkspaceTile(selected: false, radius: 13))
+        .contextMenu {
+            Button(isExpanded ? "收起连接明细" : "展开连接明细", systemImage: "list.bullet", action: onToggleExpand)
+            if let path = app.processPath, !path.isEmpty {
+                Button("在 Finder 中显示应用", systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                }
+                Button("复制进程路径", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(path, forType: .string)
+                }
+            }
+            Divider()
+            Button("断开该应用全部连接", systemImage: "xmark.circle", role: .destructive, action: onKillAppConnections)
         }
     }
 }

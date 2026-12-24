@@ -240,15 +240,25 @@ public struct TrafficPayload: Codable, Sendable {
 }
 
 public struct TrafficSample: Identifiable, Equatable, Sendable {
-    public let id: UUID
+    private static nonisolated(unsafe) var sequenceCounter: UInt64 = 0
+    private static let sequenceLock = NSLock()
+
+    private static func nextID() -> UInt64 {
+        sequenceLock.lock()
+        defer { sequenceLock.unlock() }
+        sequenceCounter &+= 1
+        return sequenceCounter
+    }
+
+    public let id: UInt64
     public let timestamp: Date
     public let up: Int64
     public let down: Int64
     public let upTotal: Int64?
     public let downTotal: Int64?
 
-    public init(id: UUID = UUID(), timestamp: Date = Date(), up: Int64, down: Int64, upTotal: Int64? = nil, downTotal: Int64? = nil) {
-        self.id = id
+    public init(id: UInt64? = nil, timestamp: Date = Date(), up: Int64, down: Int64, upTotal: Int64? = nil, downTotal: Int64? = nil) {
+        self.id = id ?? Self.nextID()
         self.timestamp = timestamp
         self.up = up
         self.down = down
@@ -351,17 +361,57 @@ public struct AppTrafficSummary: Identifiable, Equatable, Sendable {
 
 public struct RulesResponse: Codable, Sendable {
     public let rules: [RuleItem]
+
+    public init(rules: [RuleItem]) {
+        self.rules = rules
+    }
+
+    public init(from decoder: Decoder) throws {
+        struct RawRule: Decodable {
+            let index: Int?
+            let type: String
+            let payload: String
+            let proxy: String
+            let size: Int?
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawRules = try container.decode([RawRule].self, forKey: .rules)
+        var built: [RuleItem] = []
+        built.reserveCapacity(rawRules.count)
+        for (offset, raw) in rawRules.enumerated() {
+            built.append(RuleItem(
+                id: offset,
+                index: raw.index ?? offset,
+                type: raw.type,
+                payload: raw.payload,
+                proxy: raw.proxy,
+                size: raw.size
+            ))
+        }
+        self.rules = built
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case rules
+    }
 }
 
 public struct RuleItem: Codable, Equatable, Identifiable, Sendable {
+    public let id: Int
     public let index: Int?
     public let type: String
     public let payload: String
     public let proxy: String
     public let size: Int?
 
-    public var id: String {
-        "\(index ?? -1)-\(type)-\(payload)-\(proxy)"
+    public init(id: Int? = nil, index: Int? = nil, type: String, payload: String, proxy: String, size: Int? = nil) {
+        let resolved = id ?? index ?? 0
+        self.id = resolved
+        self.index = index ?? resolved
+        self.type = type
+        self.payload = payload
+        self.proxy = proxy
+        self.size = size
     }
 }
 
@@ -386,14 +436,33 @@ public struct RawLogPayload: Codable, Sendable {
 }
 
 public struct LogEntry: Identifiable, Equatable, Sendable {
-    public let id: UUID
+    private static nonisolated(unsafe) var sequenceCounter: UInt64 = 0
+    private static let sequenceLock = NSLock()
+
+    private static func nextID() -> UInt64 {
+        sequenceLock.lock()
+        defer { sequenceLock.unlock() }
+        sequenceCounter &+= 1
+        return sequenceCounter
+    }
+
+    public static func formatHMS(_ date: Date) -> String {
+        var secs = time_t(date.timeIntervalSince1970)
+        var tmVal = tm()
+        localtime_r(&secs, &tmVal)
+        return String(format: "%02d:%02d:%02d", tmVal.tm_hour, tmVal.tm_min, tmVal.tm_sec)
+    }
+
+    public let id: UInt64
     public let timestamp: Date
+    public let timeText: String
     public let level: String
     public let payload: String
 
-    public init(id: UUID = UUID(), timestamp: Date = Date(), level: String, payload: String) {
-        self.id = id
+    public init(id: UInt64? = nil, timestamp: Date = Date(), level: String, payload: String) {
+        self.id = id ?? Self.nextID()
         self.timestamp = timestamp
+        self.timeText = Self.formatHMS(timestamp)
         self.level = level
         self.payload = payload
     }

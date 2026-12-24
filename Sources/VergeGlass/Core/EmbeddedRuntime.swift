@@ -24,6 +24,7 @@ actor EmbeddedRuntime {
     private var channel: TUNChannel?
     private var lastPort: Int?
     private var generation: UInt = 0
+    private var resolverBinding: ResolverBinding?
 
     init(binary: URL = EmbeddedRuntime.embeddedBinary, home: URL = StandalonePaths.runtime) {
         self.binary = binary
@@ -48,24 +49,39 @@ actor EmbeddedRuntime {
     }
 
     /// Consult the local routing table only. No packet is sent to the probe address.
-    static func routedThrough(_ config: CoreConfig) -> Bool {
+    static func routedThrough(_ config: CoreConfig) async -> Bool {
         guard workingTunnel(config), let device = config.tun?.device else { return false }
-        let route = Process()
-        let output = Pipe()
-        route.executableURL = URL(fileURLWithPath: "/sbin/route")
-        route.arguments = ["-n", "get", "-inet", "203.0.113.1"]
-        route.standardOutput = output
-        route.standardError = FileHandle.nullDevice
-        do { try route.run() } catch { return false }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        route.waitUntilExit()
-        return String(decoding: data, as: UTF8.self).split(separator: "\n").contains {
-            $0.split(whereSeparator: \.isWhitespace).map(String.init) == ["interface:", device]
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let route = Process()
+                let output = Pipe()
+                route.executableURL = URL(fileURLWithPath: "/sbin/route")
+                route.arguments = ["-n", "get", "-inet", "203.0.113.1"]
+                route.standardOutput = output
+                route.standardError = FileHandle.nullDevice
+                do {
+                    try route.run()
+                } catch {
+                    continuation.resume(returning: false)
+                    return
+                }
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                route.waitUntilExit()
+                let matched = String(decoding: data, as: UTF8.self).split(separator: "\n").contains {
+                    $0.split(whereSeparator: \.isWhitespace).map(String.init) == ["interface:", device]
+                }
+                continuation.resume(returning: matched)
+            }
         }
     }
 
-    func checkRoutes(_ config: CoreConfig) -> Bool {
-        Self.routedThrough(config)
+    func checkRoutes(_ config: CoreConfig) async -> Bool {
+        await Self.routedThrough(config)
+    }
+
+    func needsResolverRefresh() -> Bool {
+        guard channel?.isAlive == true, resolverBinding != nil else { return false }
+        return resolverBinding?.needsRefresh(PhysicalDNS.current()) == true
     }
 
     private func availablePort(_ preferred: Int) throws -> Int {
@@ -112,11 +128,12 @@ actor EmbeddedRuntime {
     }
 
     func running(tun: Bool) -> Bool {
-        tun ? channel != nil : task?.isRunning == true
+        tun ? (channel?.isAlive == true) : (task?.isRunning == true)
     }
 
     func stop() async {
         generation &+= 1
+        resolverBinding = nil
         let previous = channel
         channel = nil
         let oldTask = task
@@ -146,15 +163,24 @@ actor EmbeddedRuntime {
         let api: MihomoClient
         do {
             if tun {
+                // Bind only the in-memory copy sent to the privileged service.
+                // The helper still revalidates the complete runtime configuration.
+                let servers = PhysicalDNS.current()
+                let bound = try PhysicalDNS.bind(config, servers: servers)
+                if bound.usesSystem { resolverBinding = ResolverBinding(servers) }
                 let service = TUNChannel()
                 channel = service
-                _ = try await service.request(HelperMessage(action: .start, body: config, port: port))
+                _ = try await service.request(HelperMessage(action: .start, body: bound.data, port: port))
                 api = MihomoClient(tunnel: service)
             } else {
                 for name in StandalonePaths.geoFiles {
                     let file = library.appendingPathComponent(name)
                     let to = home.appendingPathComponent(name)
-                    if !fm.fileExists(atPath: to.path), fm.fileExists(atPath: file.path) {
+                    guard fm.fileExists(atPath: file.path) else { continue }
+                    let srcSize = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
+                    let dstSize = (try? fm.attributesOfItem(atPath: to.path)[.size] as? NSNumber)?.int64Value
+                    if !fm.fileExists(atPath: to.path) || (srcSize != nil && srcSize != dstSize) {
+                        try? fm.removeItem(at: to)
                         try fm.copyItem(at: file, to: to)
                     }
                 }
@@ -167,7 +193,8 @@ actor EmbeddedRuntime {
                 guard generation == token else { throw CancellationError() }
                 if !tun && task?.isRunning != true { throw RuntimeFailure("内核退出，请检查端口与订阅配置。") }
                 if let actual = try? await api.fetchConfig(), actual.activePort == port {
-                    if tun && !Self.routedThrough(actual) {
+                    let routeReady = tun ? await Self.routedThrough(actual) : true
+                    if !routeReady {
                         if attempt > 80 { throw RuntimeFailure("未确认 utun 网卡与路由已生效，已撤回接管。") }
                     } else {
                         lastPort = port

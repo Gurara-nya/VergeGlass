@@ -1,12 +1,28 @@
 # VergeGlass
 
-VergeGlass 2.0 是面向 macOS 的原生 SwiftUI 代理客户端，内置 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35)。默认独立运行，也可以连接现有的 Clash Verge Rev 或其他 Mihomo 控制器。
+VergeGlass 2.2 是面向 macOS 的原生 SwiftUI 代理客户端，内置 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35)。默认独立运行，也可以连接现有的 Clash Verge Rev 或其他 Mihomo 控制器。
 
-**[下载 VergeGlass 2.0.0 · Apple 芯片](https://github.com/Gurara-nya/VergeGlass/releases/download/v2.0.0/VergeGlass-2.0.0-arm64.dmg)**　[版本说明和校验文件](https://github.com/Gurara-nya/VergeGlass/releases/tag/v2.0.0)
+**[下载 VergeGlass 2.2.0 · Apple 芯片](https://github.com/Gurara-nya/VergeGlass/releases/download/v2.2.0/VergeGlass-2.2.0-arm64.dmg)**　[版本说明和校验文件](https://github.com/Gurara-nya/VergeGlass/releases/tag/v2.2.0)
+
+## 关注节点与延迟历史
+
+1. 在「代理节点」里点节点右上角的 ☆，也可以在菜单栏、悬浮胶囊的节点面板里点星标。开启自动监控后，首次关注会立即测速，之后每 60 秒检测一次。只有关注的节点会自动测速。
+2. 打开「关注监控」（⌘8），跨策略组查看当前订阅中已关注节点的最近 60 次结果。点击「立即测速」批量检查，或点击某个节点的延迟单独测速。自动检测最多并发 4 个节点，不会自动切换出口。
+3. 点击节点卡片或状态条，在原处展开最近 1、6 或 24 小时的记录。悬停看检测时间、来源和结果，点击色点固定查看。可查看成功率、平均延迟、最低和最高延迟、失败次数。需要切换出口时点「选用」。
+
+每个彩点对应一次检测，按时间从左至右排列，最新结果在右下角。节点卡片展示最近 24 次，菜单栏和胶囊展示最近 10 次。没有数据的位置留灰，休眠或暂停期间不会补记失败。
+
+| 🟢 绿色 | 🟡 黄色 | 🟠 橙色 | 🔴 红色 |
+| --- | --- | --- | --- |
+| 低于 120 ms | 120–279 ms | 280 ms 及以上 | 超时或检测失败 |
+
+测速使用 Mihomo 的 HTTP(S) 延迟接口，测量通过节点访问指定网址所需的时间。可以在「设置 → 节点与订阅」修改测速地址、超时和自动监控开关。测速会消耗少量流量。成功率按实际检测次数计算，平均值和极值只统计成功的检测。
+
+关闭主窗口后应用继续监控。暂停自动监控、取消关注或退出应用即可停止自动请求。手动单测和批量测速也会留下记录。关注清单和历史按运行模式、控制器和订阅区分，保存在本机 `~/Library/Application Support/VergeGlass/Monitoring/nodes.sqlite`。历史只展示最近 24 小时，应用会定期清理过期记录。取消关注保留已有历史，也可在详情中清空单个节点的记录。
 
 ## 安装和迁移
 
-适用于 Apple 芯片 Mac 和 macOS 26.0 及以上版本。打开 `VergeGlass-2.0.0-arm64.dmg`，将应用拖到「应用程序」并从该目录启动。本版使用临时签名，未经 Apple 公证，macOS 可能会阻止首次打开。已使用旧构建的用户应先退出旧版，替换应用后重新授权 TUN 服务。
+适用于 Apple 芯片 Mac 和 macOS 26.0 及以上版本。打开 `VergeGlass-2.2.0-arm64.dmg`，将应用拖到「应用程序」并从该目录启动。本版使用临时签名，未经 Apple 公证，macOS 可能会阻止首次打开。已使用旧构建的用户应先退出旧版，替换应用后重新授权 TUN 服务。
 
 1. 首次使用时，在概览中选择「从 Clash Verge 迁移」或前往订阅管理导入新订阅。
 2. 迁移复制订阅清单、配置文件、当前生效的配置、规则、节点选择、关联文件和已有地理数据库。新版不会写回旧目录。再次迁移会在独立资料库旁保留上一份备份。
@@ -22,6 +38,8 @@ VergeGlass 2.0 是面向 macOS 的原生 SwiftUI 代理客户端，内置 [Mihom
 
 默认使用 Mips、MTU 1500、自动路由、自动检测出口网卡以及 TCP/UDP 的 53 端口 DNS 接管。DNS 使用 Mihomo 的临时原生解析器注册。只有确认虚拟网卡与路由生效后才报告 TUN 已连接。启动失败时保留普通内核并提示原因，不会自行打开系统代理。
 
+独立 TUN 模式下，如果订阅的 DNS 策略指定 `system`，VergeGlass 会从当前 Wi-Fi 或有线网络读取 DNS，避免把直连域名的解析请求送回 TUN 自身。网络 DNS 变化时会刷新运行配置，保留订阅原文。
+
 需要退回旧客户端时，请关闭内置 TUN 和由 VergeGlass 开启的系统代理，再启动 Clash Verge。请勿让两个客户端同时接管系统路由。
 
 ## 启动与偏好
@@ -30,7 +48,7 @@ VergeGlass 2.0 是面向 macOS 的原生 SwiftUI 代理客户端，内置 [Mihom
 | --- | --- |
 | 通用 | 登录时启动、静默启动方式、记住上次页面、菜单栏样式、悬浮胶囊、减少动画 |
 | 内核与网络 | 独立或兼容模式、订阅迁移、后台服务、TUN 恢复、局域网共享和 IPv6 |
-| 节点与订阅 | 测速地址、超时、隐藏策略组、订阅自动更新 |
+| 节点与订阅 | 自动监控关注的节点、测速地址、超时、隐藏策略组、订阅自动更新 |
 | 关于与维护 | 版本和许可、清理 FakeIP 缓存、断开连接 |
 
 「登录时启动」使用 macOS 登录项。首次启用后若提示需要批准，请使用页面上的「打开登录项」进入系统设置。选择「仅登录时静默」，登录后自动运行内核及已启用的菜单栏和胶囊，手动打开应用时显示主窗口。选择「始终静默」时，再次打开应用可调出窗口。关闭主窗口会继续运行，退出应用则会释放内置 TUN。
@@ -51,11 +69,11 @@ VergeGlass 2.0 是面向 macOS 的原生 SwiftUI 代理客户端，内置 [Mihom
 
 把手上的圆点表示代理接管状态。绿色表示已接管，黄色表示已暂停，橙色表示正在连接，红色表示内核断开。
 
-旁边的信号条显示当前出口最近一次测得的延迟。四格表示低于 120 ms，三格表示 120–279 ms，两格表示 280–499 ms，一格表示至少 500 ms。灰色空格表示暂无数据，闪电表示测速中，红叉表示超时。
+旁边的信号条显示当前出口最近一次测得的延迟。四格表示低于 120 ms，三格表示 120–279 ms，两格表示 280–499 ms，一格表示至少 500 ms。灰色空格表示暂无数据，闪电表示测速中，红叉表示测速失败。
 
 ### 快捷键
 
-应用内可用 ⌘, 进入设置、⌘0 打开主窗口、⌘⇧K 切换代理接管、⌘⇧T 切换 TUN、⌘⇧S 切换系统代理、⌘⇧1/2/3 切换规则、全局和直连模式，以及 ⌘R 刷新内核数据。
+应用内可用 ⌘, 进入设置、⌘0 打开主窗口、⌘8 查看关注监控、⌘⇧K 切换代理接管、⌘⇧T 切换 TUN、⌘⇧S 切换系统代理、⌘⇧1/2/3 切换规则、全局和直连模式，以及 ⌘R 刷新内核数据。
 
 ## 从源码构建
 
@@ -64,9 +82,11 @@ VergeGlass 2.0 是面向 macOS 的原生 SwiftUI 代理客户端，内置 [Mihom
 ```bash
 swift test -c release
 ./Scripts/build_app.sh release --dmg
-(cd build && shasum -a 256 -c VergeGlass-2.0.0-arm64.dmg.sha256)
+(cd build && shasum -a 256 -c VergeGlass-2.2.0-arm64.dmg.sha256)
 open build/VergeGlass.app
 ```
+
+如需验证一分钟周期，可单独运行 `VG_MONITOR_MINUTE=1 swift test --filter NodeMonitorTests`。该测试使用模拟内核和临时数据库，不切换本机网络。
 
 内核固定版本、下载地址、对应源码和许可信息见 [Mihomo 说明](ThirdParty/Mihomo/NOTICE.txt) 和 [GPLv3](ThirdParty/Mihomo/LICENSE)。安装包同时包含 Yams 的 MIT 许可证。
 

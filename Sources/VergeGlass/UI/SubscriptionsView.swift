@@ -27,7 +27,7 @@ struct SubscriptionsView: View {
             headerBar
                 .padding(.horizontal, 22)
                 .padding(.top, 18)
-                .padding(.bottom, 15)
+                .padding(.bottom, 14)
 
             if store.profiles.isEmpty {
                 ContentUnavailableView {
@@ -37,18 +37,17 @@ struct SubscriptionsView: View {
                 } actions: {
                     HStack {
                         if store.standalone && store.canMigrate { MigrateButton(store: store) }
-                        Button("导入订阅") { showingImportSheet = true }.buttonStyle(.glassProminent)
+                        Button("导入订阅") { showingImportSheet = true }.buttonStyle(.borderedProminent)
                     }
                 }
             } else if profiles.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         if let active {
                             card(active)
                                 .id(active.uid)
-                                .transition(.opacity)
                         }
                         if !others.isEmpty {
                             HStack(spacing: 8) {
@@ -61,12 +60,12 @@ struct SubscriptionsView: View {
                                     .font(.caption)
                             }
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 3)
+                            .padding(.horizontal, 2)
                             .padding(.top, 2)
 
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 302), spacing: 14)], spacing: 14) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
                                 ForEach(others) { profile in
-                                    card(profile).transition(.opacity)
+                                    card(profile)
                                 }
                             }
                         }
@@ -76,7 +75,6 @@ struct SubscriptionsView: View {
                     .padding(.bottom, 22)
                     .animation(reduceMotion ? nil : Motion.list, value: store.currentProfileUID)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
         .sheet(isPresented: $showingImportSheet) {
@@ -108,26 +106,34 @@ struct SubscriptionsView: View {
 
     private var headerBar: some View {
         PageHeader {
-            WorkspaceTitle(title: "订阅管理",
-                           detail: "\(store.profiles.count) 个配置  ·  \(store.standalone ? "独立资料库" : "与 Clash Verge 共享")")
+            WorkspaceTitle(
+                title: "订阅管理",
+                detail: "\(store.profiles.count) 个配置  ·  \(store.standalone ? "独立资料库" : "与 Clash Verge 共享")"
+            )
         } controls: {
-            WorkspaceSearch(query: $searchText, prompt: "搜索名称或域名")
+            WorkspaceSearch(
+                query: $searchText,
+                prompt: "搜索名称或域名",
+                focusTrigger: store.searchFocusTrigger
+            )
             Button {
                 Task { await store.updateAllRemoteProfiles() }
             } label: {
-                Label {
+                HStack(spacing: 5) {
+                    if store.isUpdatingAllProfiles {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.trianglehead.2.clockwise")
+                    }
                     Text(store.isUpdatingAllProfiles ? "更新中…" : "全部更新")
-                } icon: {
-                    Image(systemName: "arrow.trianglehead.2.clockwise")
-                        .symbolEffect(.rotate, options: .repeating, isActive: store.isUpdatingAllProfiles && !reduceMotion)
                 }
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.bordered)
             .disabled(!store.canChangeBackend || !store.profiles.contains { $0.type == .remote })
             Button { showingImportSheet = true } label: {
                 Label("导入订阅", systemImage: "plus")
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.borderedProminent)
             .disabled(!store.canChangeBackend)
         }
     }
@@ -190,20 +196,21 @@ private struct SubscriptionCard: View {
     let onDelete: () -> Void
     let locked: Bool
 
-    @ReducedMotion private var reduceMotion
     private var busy: Bool { isUpdating || isActivating }
-    private var accent: Color { isActive ? .accentColor : (profile.type == .remote ? .teal : .indigo) }
+    private var accent: Color { isActive ? .accentColor : (profile.type == .remote ? .blue : .secondary) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: isActive ? 15 : 12) {
+        VStack(alignment: .leading, spacing: isActive ? 14 : 11) {
             HStack(spacing: 10) {
-                WorkspaceSymbol(symbol: isActive ? "checkmark.seal.fill" :
-                                    (profile.type == .remote ? "cloud.fill" : "doc.text.fill"),
-                                color: accent, size: isActive ? 41 : 34)
-                VStack(alignment: .leading, spacing: 4) {
+                WorkspaceSymbol(
+                    symbol: isActive ? "checkmark.seal.fill" : (profile.type == .remote ? "cloud.fill" : "doc.text.fill"),
+                    color: accent,
+                    size: isActive ? 38 : 32
+                )
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
                         Text(verbatim: profile.name)
-                            .font(.system(size: isActive ? 16 : 13.5, weight: .semibold))
+                            .font(.system(size: isActive ? 15.5 : 13.5, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .help(profile.name)
@@ -229,10 +236,10 @@ private struct SubscriptionCard: View {
                 if isActive && profile.type == .remote { refresh }
                 moreActions
             }
-            .frame(height: isActive ? 42 : 36)
+            .frame(height: isActive ? 40 : 34)
 
             QuotaMeter(profile: profile)
-                .frame(height: 36)
+                .frame(height: 34)
 
             if !isActive {
                 HStack(spacing: 8) {
@@ -247,29 +254,50 @@ private struct SubscriptionCard: View {
                             Text("启用").frame(minWidth: 34)
                         }
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(locked || busy)
                 }
-                .frame(height: 25)
+                .frame(height: 24)
             }
         }
-        .padding(isActive ? 18 : 15)
+        .padding(isActive ? 16 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(WorkspaceTile(selected: isActive, radius: isActive ? 19 : 16))
-        .overlay { LiquidShimmerOverlay(isActive: busy, cornerRadius: isActive ? 19 : 16) }
+        .modifier(WorkspaceTile(selected: isActive, radius: isActive ? 15 : 13))
+        .contextMenu {
+            if !isActive {
+                Button("启用此配置", systemImage: "checkmark.circle", action: onActivate)
+                    .disabled(locked || busy)
+            }
+            if profile.type == .remote {
+                Button("更新订阅", systemImage: "arrow.clockwise", action: onUpdate)
+                    .disabled(locked || busy)
+            }
+            Button("编辑配置", systemImage: "pencil", action: onEdit)
+                .disabled(locked)
+            if profile.type == .remote, profile.url != nil {
+                Button("复制订阅链接", systemImage: "doc.on.doc", action: onCopyURL)
+            }
+            Button("在 Finder 中显示", systemImage: "folder", action: onRevealFile)
+            Divider()
+            Button("删除配置", systemImage: "trash", role: .destructive, action: onDelete)
+                .disabled(isActive || locked)
+        }
     }
 
     private var refresh: some View {
         Button(action: onUpdate) {
             HStack(spacing: 5) {
-                Image(systemName: "arrow.clockwise")
-                    .symbolEffect(.rotate, options: .repeating, isActive: isUpdating && !reduceMotion)
+                if isUpdating {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
                 if isActive { Text(isUpdating ? "更新中…" : "更新并重载") }
             }
         }
         .controlSize(isActive ? .regular : .small)
-        .buttonStyle(.glass)
+        .buttonStyle(.bordered)
         .fixedSize()
         .disabled(busy || locked)
         .help(isActive ? "更新当前订阅并重载内核" : "更新此订阅")
@@ -288,13 +316,13 @@ private struct SubscriptionCard: View {
             Button("删除配置", systemImage: "trash", role: .destructive, action: onDelete)
                 .disabled(isActive || locked)
         } label: {
-            Image(systemName: "ellipsis").font(.body.weight(.semibold))
-                .frame(width: 26, height: 26)
-                .background(.primary.opacity(0.06), in: Circle())
+            Image(systemName: "ellipsis").font(.callout.weight(.semibold))
+                .frame(width: 24, height: 24)
+                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: 28)
+        .frame(width: 26)
         .accessibilityLabel("更多操作")
     }
 }
@@ -307,8 +335,8 @@ private struct QuotaMeter: View {
         let info = profile.userInfo
         let fraction = info?.usageFraction ?? 0
         let hasQuota = (info?.total ?? 0) > 0
-        let tint: Color = fraction >= 0.9 ? .orange : .teal
-        VStack(spacing: 7) {
+        let barColor: Color = fraction >= 0.9 ? .orange : .accentColor
+        VStack(spacing: 6) {
             HStack(spacing: 6) {
                 if let info, hasQuota {
                     Text(verbatim: "\(ByteFormat.bytes(info.used)) / \(ByteFormat.bytes(info.total))")
@@ -326,16 +354,19 @@ private struct QuotaMeter: View {
             }
             .font(.caption.monospacedDigit())
             .lineLimit(1)
+
             GeometryReader { geo in
                 Capsule()
-                    .fill(.primary.opacity(0.08))
+                    .fill(.primary.opacity(0.07))
                     .overlay(alignment: .leading) {
                         Capsule()
-                            .fill(LinearGradient(colors: [tint, fraction >= 0.9 ? .red : .blue], startPoint: .leading, endPoint: .trailing))
+                            .fill(barColor)
                             .frame(width: fraction > 0 ? max(3, geo.size.width * fraction) : 0)
                             .animation(reduceMotion ? nil : Motion.morph, value: fraction)
                     }
-            }.frame(height: 5).opacity(hasQuota ? 1 : 0)
+            }
+            .frame(height: 4.5)
+            .opacity(hasQuota ? 1 : 0)
         }
         .accessibilityElement(children: .combine)
     }
@@ -370,7 +401,7 @@ private struct SubscriptionEditor: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 11) {
                 WorkspaceSymbol(symbol: profile == nil ? "square.and.arrow.down" : "pencil")
-                Text(profile == nil ? "导入订阅" : "编辑配置").font(.title2.weight(.bold))
+                Text(profile == nil ? "导入订阅" : "编辑配置").font(.title3.weight(.bold))
                 Spacer()
             }
             VStack(alignment: .leading, spacing: 7) {
@@ -389,7 +420,7 @@ private struct SubscriptionEditor: View {
                             }
                         } label: { Label("粘贴", systemImage: "doc.on.clipboard") }
                         .controlSize(.small)
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                     }
                     HStack {
                         Group {
@@ -424,28 +455,33 @@ private struct SubscriptionEditor: View {
                     line("更新时优先使用本机代理", isOn: $useProxy)
                 }
                 .padding(14)
-                .background(.primary.opacity(0.045), in: .rect(cornerRadius: 14))
+                .background(.primary.opacity(0.04), in: .rect(cornerRadius: 11))
                 if store.standalone && !store.startup.autoUpdates && automatic {
                     Text("自动更新已全局关闭，可在「设置 → 节点与订阅」开启。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let message { Text(message).foregroundStyle(.red).font(.callout) }
+            if let message {
+                Text(message)
+                    .foregroundStyle(.red)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 if saving {
                     ProgressView().controlSize(.small)
                     Text(profile == nil ? "正在下载并校验…" : "正在保存…").font(.callout)
                 }
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.glass)
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.bordered)
                 Button(profile == nil ? "导入订阅" : "保存修改") { Task { await save() } }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(isRemote && urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(24)
-        .frame(width: 470)
+        .frame(width: 468)
         .disabled(saving)
         .interactiveDismissDisabled(saving)
         .onAppear {
@@ -495,8 +531,10 @@ private struct SubscriptionEditor: View {
             }
             dismiss()
         } catch {
-            message = (error as? YAMLConfigError)?.localizedDescription ??
-                (profile == nil ? "导入失败，请检查订阅格式、地址和网络连接。" : "保存失败，请检查配置和资料库。")
+            let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = detail.isEmpty
+                ? (profile == nil ? "导入失败，请检查订阅格式、地址和网络连接。" : "保存失败，请检查配置和资料库。")
+                : detail
         }
     }
 }
